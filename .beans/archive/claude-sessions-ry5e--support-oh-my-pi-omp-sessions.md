@@ -1,11 +1,11 @@
 ---
 # claude-sessions-ry5e
 title: Support oh-my-pi (omp) sessions
-status: todo
+status: completed
 type: feature
 priority: normal
 created_at: 2026-11-22T22:49:02Z
-updated_at: 2026-12-01T19:18:57Z
+updated_at: 2026-12-01T19:44:52Z
 ---
 
 ## Review
