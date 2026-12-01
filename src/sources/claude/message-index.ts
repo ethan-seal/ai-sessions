@@ -9,19 +9,33 @@ import { openDatabase, type Stamp, stampOf } from "./cache-db";
  * A trigram index, in the cache file, of the text of the lines of Claude
  * session files: one row per line that has any, holding the line's byte offset
  * and the strings search tests in it joined by `\n`. A row's text is what
- * `textOf` gives for the line; the caller passes the strings its search tests
- * and nothing else, so a match outside the index is never dropped silently.
+ * `textOf` gives for the line.
  *
- * 1. Rows hold text `LIKE` reads whole: NUL, where `LIKE` stops reading, is
- *    stored as U+FFFD, which no ASCII term contains, and `LIKE` folds ASCII
- *    case. So a record that matches an ASCII term is among the rows `LIKE`
- *    gives for the term's text.
- * 2. A file's rows and the size, mtime and version they were built from are
- *    written in one transaction, from a read that came after the stat that
- *    gave the size and mtime (the stamp rule of `summary-store.ts`).
+ * Property: for a term of ASCII characters, over records of the shapes the
+ * code declares, each file's hit, role and preview, found through the index,
+ * are the ones a scan of the file gives (`searchClaudeSessions`).
  *
- * Only the index's rows are kept here; whether they describe a file as it is
- * now is the reader's to check against the stamp that `candidates` returns.
+ * 1. Candidates are a superset: the index holds the strings search tests
+ *    (`searchedStrings`) and nothing else; NUL, where `LIKE` stops reading, is
+ *    stored as U+FFFD, which no ASCII term contains; and `LIKE` folds ASCII
+ *    case. So every record that matches an ASCII term, without folding a
+ *    non-ASCII character into ASCII, is a row `candidates` gives.
+ * 2. Same pick: the candidate lines, split as `bufferLines` splits them, go
+ *    through the scan's own pick in file order, and every line the scan could
+ *    pick is a candidate (rule 1). A line the prefilter accepts means its file
+ *    passes too, so skipping the file prefilter changes nothing.
+ * 3. Checked stamp: a file is answered from its rows only when their stored
+ *    version is this build's and their stored size and mtime equal a stat
+ *    taken after the candidate lines were read; with the stamp rule of
+ *    `summary-store.ts` (a row's stamp is taken before the read it was built
+ *    from), the rows and the lines read are then the file as it is. Anything
+ *    else is scanned. Rows are written with their stamp in one transaction.
+ *
+ * Not covered: a match that exists only because `toLowerCase` turns a
+ * non-ASCII character into ASCII (the Kelvin sign); a byte-order mark inside a
+ * file, which `bufferLines` keeps and a line read alone drops; records whose
+ * fields are not the declared types, on which a scan throws; and, as in
+ * `summary-store.ts`, a change that keeps size and mtime.
  *
  * Rows live in `messages`, an FTS5 table with `detail=none`, which keeps the
  * index at about 1.7 times the size of the text (`detail=full` made it 4.5
@@ -83,6 +97,8 @@ interface Index {
     [id: number, place: number, text: string, offset: number]
   >;
   matches: Statement<{ id: number; offset: number }, [pattern: string]>;
+  /** As `matches`, for patterns that escape `%`, `_` and `\`; a `LIKE` with `ESCAPE` took 150-300 ms over 150,000 rows against 5-30 ms without it, so it is used only for terms that need it. */
+  matchesEscaped: Statement<{ id: number; offset: number }, [pattern: string]>;
 }
 
 /**
@@ -151,6 +167,10 @@ function openIndex(file: string): Index | null {
       ),
       matches: db.query(
         `SELECT rowid / ${ROWS_PER_FILE} AS id, line_offset AS offset FROM messages
+         WHERE text LIKE ? ORDER BY rowid`,
+      ),
+      matchesEscaped: db.query(
+        `SELECT rowid / ${ROWS_PER_FILE} AS id, line_offset AS offset FROM messages
          WHERE text LIKE ? ESCAPE '\\' ORDER BY rowid`,
       ),
     };
@@ -164,11 +184,10 @@ function readCandidates(
   term: ParsedSearchTerm,
 ): ReadonlyMap<string, IndexedFile> | null {
   if (!indexCanAnswer(term)) return null;
-  const pattern = `%${term.text.replace(/[\\%_]/g, "\\$&")}%`;
   // One transaction, so the stamps and the rows are of one moment.
   const { files, rows } = index.db.transaction(() => ({
     files: index.files.all(),
-    rows: index.matches.all(pattern),
+    rows: matchingRows(index, term.text),
   }))();
   const offsetsOf = Map.groupBy(rows, (row) => row.id);
   return new Map(
@@ -182,6 +201,12 @@ function readCandidates(
       },
     ]),
   );
+}
+
+/** The rows whose text `LIKE`-contains `text`, in rowid order. */
+function matchingRows(index: Index, text: string) {
+  if (!/[\\%_]/.test(text)) return index.matches.all(`%${text}%`);
+  return index.matchesEscaped.all(`%${text.replace(/[\\%_]/g, "\\$&")}%`);
 }
 
 async function refreshIndex(

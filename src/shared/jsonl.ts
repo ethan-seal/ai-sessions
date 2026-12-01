@@ -1,5 +1,6 @@
-import { readFile } from "node:fs/promises";
-import { lines, type Seq } from "functools";
+import type { FileHandle } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
+import { from, lines, type Seq } from "functools";
 
 const DECODE_CHUNK_BYTES = 64 * 1024;
 
@@ -18,6 +19,56 @@ export async function readFileBytes(filePath: string): Promise<Buffer | null> {
  */
 export function bufferLines(bytes: Uint8Array): Seq<string> {
   return lines(chunksOf(bytes));
+}
+
+/**
+ * The lines that start at `offsets` (byte offsets of line starts), each read and
+ * decoded alone the way `bufferLines` decodes a line, one at a time as they are
+ * consumed: a consumer that stops early (`find`) reads no further, and the file
+ * is closed when the sequence ends or is abandoned. A file that cannot be
+ * opened or read makes the sequence throw when it reaches the failure.
+ */
+export function readLinesAt(
+  filePath: string,
+  offsets: readonly number[],
+): Seq<string> {
+  return from(linesAt(filePath, offsets));
+}
+
+async function* linesAt(
+  filePath: string,
+  offsets: readonly number[],
+): AsyncGenerator<string, void, void> {
+  const file = await open(filePath, "r");
+  try {
+    const chunk = Buffer.allocUnsafe(DECODE_CHUNK_BYTES);
+    for (const offset of offsets) {
+      yield await readLineAt(file, offset, chunk);
+    }
+  } finally {
+    await file.close().catch(() => {});
+  }
+}
+
+/** The line starting at `offset`, up to its `\n` or the end of the file, with a trailing `\r` dropped. */
+async function readLineAt(
+  file: FileHandle,
+  offset: number,
+  chunk: Buffer,
+): Promise<string> {
+  const parts: Buffer[] = [];
+  let position = offset;
+  while (true) {
+    const { bytesRead } = await file.read(chunk, 0, chunk.length, position);
+    if (bytesRead === 0) break;
+    const newline = chunk.subarray(0, bytesRead).indexOf(0x0a);
+    const end = newline === -1 ? bytesRead : newline;
+    parts.push(Buffer.from(chunk.subarray(0, end)));
+    if (newline !== -1) break;
+    position += bytesRead;
+  }
+  const line = new TextDecoder().decode(Buffer.concat(parts));
+  return line.endsWith("\r") ? line.slice(0, -1) : line;
 }
 
 /** Parses one JSONL line with `parse`, or null if the line is blank, malformed or rejected. */

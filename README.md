@@ -176,7 +176,9 @@ Search performs case-insensitive substring matching across:
 - **Tool use inputs** (JSON-stringified for deep search)
 - **Tool results** (both string and structured content)
 
-For Claude, Codex, and omp sessions, the tool parses JSONL in a single pass for performance. For OpenCode sessions, it uses SQL queries with the SQLite FTS (full-text search) pattern.
+For Codex and omp sessions, the tool parses JSONL in a single pass for performance. For OpenCode sessions, it uses SQL queries with the SQLite FTS (full-text search) pattern.
+
+Claude Code sessions are searched through a trigram index kept in the cache file (`$XDG_CACHE_HOME/ai-sessions/sessions.sqlite`, or under `~/.cache`). The index holds the text of every user and assistant message, tool call and tool result, as an FTS5 table with `tokenize='trigram'` and `detail=none`. A search first asks the index which lines of which files could contain the term, then reads only those lines and checks them with the same matching as a full scan, so the results are the same. The first search after an upgrade, or after deleting the cache directory, prints `Indexing session history…` on stderr and takes from about 40 seconds to over a minute on a history of about 6,400 session files (59 and 72 s measured); later searches bring the index up to date for files that were added or grew, then read only the candidate lines. On the same history, a later search of the Claude sessions took about 0.33 s for a rare term (`functools`, 40 sessions) and about 0.65 s for a term in almost every message (`e`, 5,038 sessions), against 1.6 s and 1.2–1.5 s for a full scan; a very common term is faster through the index but not instant. The index adds about 280 MB to the cache file; deleting the cache directory is always safe. A file whose index rows are not those of the file as it is now (it changed since they were written, or they were written by another version) is scanned instead, as is every file when the term has a non-ASCII character (`café`) or the cache file cannot be opened or written.
 
 ## Command Reference
 
