@@ -1,8 +1,6 @@
-import { Database, type Statement } from "bun:sqlite";
-import { mkdirSync } from "node:fs";
-import { stat } from "node:fs/promises";
-import { dirname } from "node:path";
+import type { Database, Statement } from "bun:sqlite";
 import type { SessionSummary } from "../../domain/session";
+import { openDatabase, type Stamp, stampOf } from "./cache-db";
 
 /**
  * A SQLite cache of what parsing a Claude session file gives, one row per file.
@@ -27,8 +25,6 @@ import type { SessionSummary } from "../../domain/session";
  * were (`touch -r`, or a filesystem with coarse timestamps) leaves the row
  * stale until the cache directory is deleted.
  */
-
-const BUSY_TIMEOUT_MS = 5000;
 
 /** What a session file gives without its project directory, which is not a property of the file alone. */
 export type SessionFacts = Omit<SessionSummary, "projectDir">;
@@ -109,11 +105,7 @@ interface Cache extends Statements {
 
 function openCache(file: string): Cache | null {
   try {
-    mkdirSync(dirname(file), { recursive: true });
-    const db = new Database(file, { create: true });
-    db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
-    db.run("PRAGMA journal_mode = WAL");
-    db.run("PRAGMA synchronous = NORMAL");
+    const db = openDatabase(file);
     db.run(`CREATE TABLE IF NOT EXISTS summaries (
       path TEXT PRIMARY KEY,
       size INTEGER NOT NULL,
@@ -132,21 +124,6 @@ function openCache(file: string): Cache | null {
       paths: db.query("SELECT path FROM summaries"),
       remove: db.query("DELETE FROM summaries WHERE path = ?"),
     };
-  } catch {
-    return null;
-  }
-}
-
-interface Stamp {
-  size: number;
-  mtimeNs: string;
-}
-
-/** The file's size and nanosecond mtime, or null if it cannot be statted. */
-async function stampOf(path: string): Promise<Stamp | null> {
-  try {
-    const stats = await stat(path, { bigint: true });
-    return { size: Number(stats.size), mtimeNs: stats.mtimeNs.toString() };
   } catch {
     return null;
   }

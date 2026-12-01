@@ -528,6 +528,14 @@ export function matchRoleInRecord(
   return null;
 }
 
+/** The text the message index stores for a line: its searched strings joined by `\n`, or null when it has none. */
+export function searchedText(line: string): string | null {
+  const record = parseJsonLine(line, asClaudeRecord);
+  if (!record) return null;
+  const texts = Array.from(searchedStrings(record), ({ text }) => text);
+  return texts.length > 0 ? texts.join("\n") : null;
+}
+
 function dirNameToPath(dirName: string): string {
   const parts = dirName.replace(/^-/, "").split("-");
   let path = "/";

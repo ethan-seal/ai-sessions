@@ -16,7 +16,11 @@ import {
   type ParsedSearchTerm,
   parseTerm,
 } from "../../domain/search";
-import { claudeHistory, type HistoryState } from "./generated-history";
+import {
+  claudeHistory,
+  type HistoryState,
+  historySeeds,
+} from "./generated-history";
 import {
   createClaudeSource,
   matchRoleInRecord,
@@ -165,14 +169,6 @@ test("a cache path that cannot be a database gives the full-parse result", async
     }
   });
 });
-
-/** `SEED=<n>` replays one generated history. */
-function historySeeds(): number[] {
-  const seed = process.env.SEED;
-  if (seed === undefined) return Array.from({ length: 12 }, (_, i) => i + 1);
-  if (!/^\d+$/.test(seed)) throw new Error(`SEED must be an integer: ${seed}`);
-  return [Number(seed)];
-}
 
 function byPath(a: { backingRef: string }, b: { backingRef: string }): number {
   return a.backingRef < b.backingRef ? -1 : 1;

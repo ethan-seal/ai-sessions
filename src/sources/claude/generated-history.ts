@@ -49,6 +49,14 @@ export interface ClaudeHistory {
 
 const DEFAULT_STEP_COUNT = 30;
 
+/** `SEED=<n>` replays one generated history. */
+export function historySeeds(): number[] {
+  const seed = process.env.SEED;
+  if (seed === undefined) return Array.from({ length: 12 }, (_, i) => i + 1);
+  if (!/^\d+$/.test(seed)) throw new Error(`SEED must be an integer: ${seed}`);
+  return [Number(seed)];
+}
+
 /** The directory a session without `cwd` is filed under: `<root>/a-b`, never `<root>/a`. */
 const HYPHENATED_DIR = "a-b";
 const SPLIT_DIR = join("a", "b");
