@@ -205,6 +205,7 @@ The tool uses these default paths:
 - **Claude projects**: `~/.claude/projects/`
 - **OpenCode database**: `~/.local/share/opencode/opencode.db`
 - **Codex home**: `$CODEX_HOME` or `~/.codex/`
+- **Claude session cache**: `$XDG_CACHE_HOME/ai-sessions/sessions.sqlite` (`~/.cache/ai-sessions/sessions.sqlite` by default). It saves what `list` shows for each Claude Code session so unchanged session files are not read again. Deleting the `ai-sessions` cache directory is safe; the next run rebuilds it, as slowly as a first run.
 - **Pager**: `$PAGER` environment variable (defaults to `less -R`)
 
 ## Requirements

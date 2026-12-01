@@ -85,22 +85,75 @@ test("a file with records but no prompt has no session", async () => {
   });
 });
 
-test("discovers sessions only from the projects directory the source was built for", async () => {
-  const projectsDir = mkdtempSync(join(tmpdir(), "claude-projects-"));
+const FIXTURE_ID = "33333333-3333-4333-8333-333333333333";
+
+/** Runs `body` with a projects directory holding one session file, and a scratch directory for caches. */
+async function withFixtureProject(
+  body: (project: {
+    projectsDir: string;
+    sessionFile: string;
+    scratch: string;
+  }) => Promise<void>,
+) {
+  const scratch = mkdtempSync(join(tmpdir(), "claude-scratch-"));
   try {
+    const projectsDir = join(scratch, "projects");
     const projectDir = join(projectsDir, "-tmp-fixture-project");
-    mkdirSync(projectDir);
-    copyFileSync(
-      join(FIXTURES, "interactive-eval.jsonl"),
-      join(projectDir, "interactive-eval.jsonl"),
-    );
-    const sessions = await createClaudeSource(projectsDir).discoverSessions();
-    expect(sessions.map((session) => session.id)).toEqual([
-      "33333333-3333-4333-8333-333333333333",
-    ]);
+    mkdirSync(projectDir, { recursive: true });
+    const sessionFile = join(projectDir, "interactive-eval.jsonl");
+    copyFileSync(join(FIXTURES, "interactive-eval.jsonl"), sessionFile);
+    await body({ projectsDir, sessionFile, scratch });
   } finally {
-    rmSync(projectsDir, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+test("discovers sessions only from the projects directory the source was built for", async () => {
+  await withFixtureProject(async ({ projectsDir, scratch }) => {
+    const sessions = await createClaudeSource(
+      projectsDir,
+      join(scratch, "cache", "sessions.sqlite"),
+    ).discoverSessions();
+    expect(sessions.map((session) => session.id)).toEqual([FIXTURE_ID]);
+  });
+});
+
+test.skipIf(process.getuid?.() === 0)(
+  "a file that cannot be read gets its summary once it becomes readable",
+  async () => {
+    await withFixtureProject(async ({ projectsDir, sessionFile, scratch }) => {
+      const source = createClaudeSource(
+        projectsDir,
+        join(scratch, "sessions.sqlite"),
+      );
+      chmodSync(sessionFile, 0o000);
+      expect(await source.discoverSessions()).toEqual([]);
+      chmodSync(sessionFile, 0o644);
+      const sessions = await source.discoverSessions();
+      expect(sessions.map((session) => session.id)).toEqual([FIXTURE_ID]);
+    });
+  },
+);
+
+test("a cache path that cannot be a database gives the full-parse result", async () => {
+  await withFixtureProject(async ({ projectsDir, scratch }) => {
+    const notDatabase = join(scratch, "not-a-database");
+    writeFileSync(
+      notDatabase,
+      "this is not a sqlite file, but long enough\n".repeat(50),
+    );
+    const expected = await createClaudeSource(
+      projectsDir,
+      join(scratch, "fresh.sqlite"),
+    ).discoverSessions();
+    expect(expected.map((session) => session.id)).toEqual([FIXTURE_ID]);
+
+    for (const cacheFile of [scratch, notDatabase]) {
+      const source = createClaudeSource(projectsDir, cacheFile);
+      expect(await source.discoverSessions()).toEqual(expected);
+      expect(await source.discoverSessions()).toEqual(expected);
+    }
+  });
 });
 
 /** `SEED=<n>` replays one generated history. */
@@ -117,9 +170,11 @@ function byPath(a: { backingRef: string }, b: { backingRef: string }): number {
 
 for (const seed of historySeeds()) {
   test(`discovery equals the generated history after every step (SEED=${seed})`, async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), "claude-cache-"));
+    const cacheFile = join(cacheDir, "sessions.sqlite");
     const history = claudeHistory(seed);
     try {
-      const source = createClaudeSource(history.projectsDir);
+      const source = createClaudeSource(history.projectsDir, cacheFile);
       for (const step of history.steps) {
         const state = step();
         const found = [...(await source.discoverSessions())].sort(byPath);
@@ -130,13 +185,16 @@ for (const seed of historySeeds()) {
       }
     } finally {
       history.dispose();
+      rmSync(cacheDir, { recursive: true, force: true });
     }
   });
 
   test(`search finds a planted word in its session with the role of its string (SEED=${seed})`, async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), "claude-cache-"));
+    const cacheFile = join(cacheDir, "sessions.sqlite");
     const history = claudeHistory(seed);
     try {
-      const source = createClaudeSource(history.projectsDir);
+      const source = createClaudeSource(history.projectsDir, cacheFile);
       const searchRoles = async (word: string) =>
         (await source.search(parseTerm(word))).map((result) => ({
           id: result.session.id,
@@ -174,6 +232,7 @@ for (const seed of historySeeds()) {
       expect(checked).toBeGreaterThan(0);
     } finally {
       history.dispose();
+      rmSync(cacheDir, { recursive: true, force: true });
     }
   });
 }

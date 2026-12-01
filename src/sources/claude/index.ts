@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { from } from "functools";
 import type { ResumeTarget } from "../../domain/resume";
@@ -27,20 +28,34 @@ import {
   readJsonlObjects,
 } from "../../shared/jsonl";
 import { isMetaOrCommand, singleLine } from "../../shared/messages";
-import { HOME, tildify } from "../../shared/paths";
+import { HOME, SESSION_CACHE_FILE, tildify } from "../../shared/paths";
 import type { SessionSource } from "../session-source";
+import {
+  type FileSummary,
+  openSummaryStore,
+  type SummaryStore,
+} from "./summary-store";
 
 const CLAUDE_DIR = join(HOME, ".claude", "projects");
 const SKILL_EVAL_COMMAND = /-skill-[0-9a-f]{8}$/;
 
-export function createClaudeSource(projectsDir: string): SessionSource {
+/** Sessions are summarised through a store in `cacheFile`, opened when first needed. */
+export function createClaudeSource(
+  projectsDir: string,
+  cacheFile: string,
+): SessionSource {
+  let store: SummaryStore | undefined;
+  const summaries = (): SummaryStore => {
+    store ??= openSummaryStore(cacheFile, parseClaudeFile, SUMMARY_VERSION);
+    return store;
+  };
   return {
     source: "claude",
     async discoverSessions() {
-      return discoverClaudeSessions(projectsDir);
+      return discoverClaudeSessions(projectsDir, summaries());
     },
     async search(term) {
-      return searchClaudeSessions(projectsDir, term);
+      return searchClaudeSessions(projectsDir, term, summaries());
     },
     async loadTranscript(session) {
       return loadClaudeTranscript(session);
@@ -51,7 +66,10 @@ export function createClaudeSource(projectsDir: string): SessionSource {
   };
 }
 
-export const claudeSource: SessionSource = createClaudeSource(CLAUDE_DIR);
+export const claudeSource: SessionSource = createClaudeSource(
+  CLAUDE_DIR,
+  SESSION_CACHE_FILE,
+);
 
 interface TextBlock {
   type: "text";
@@ -101,22 +119,41 @@ export async function getClaudeJsonlPaths(
 
 export async function discoverClaudeSessions(
   projectsDir: string,
+  store: SummaryStore,
 ): Promise<SessionSummary[]> {
-  return from(await getClaudeJsonlPaths(projectsDir))
-    .mapConcurrent(parseClaudeSession, { limit: FILE_READ_CONCURRENCY })
+  const listable = await isListable(projectsDir);
+  const paths = await getClaudeJsonlPaths(projectsDir);
+  // A directory that could not be listed says nothing about which files are gone.
+  if (listable) store.prune(paths);
+  return from(paths)
+    .mapConcurrent((path) => store.summary(path), {
+      limit: FILE_READ_CONCURRENCY,
+    })
+    .map(withProjectDir)
     .flatMap((parse) => (parse.kind === "session" ? [parse.session] : []))
     .toArray();
+}
+
+async function isListable(dir: string): Promise<boolean> {
+  try {
+    await readdir(dir);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function searchClaudeSessions(
   projectsDir: string,
   term: ParsedSearchTerm,
+  store: SummaryStore,
 ): Promise<SearchResult[]> {
   const mayMatch = buildPrefilter(term);
   return from(await getClaudeJsonlPaths(projectsDir))
-    .mapConcurrent((filePath) => searchClaudeFile(filePath, term, mayMatch), {
-      limit: FILE_READ_CONCURRENCY,
-    })
+    .mapConcurrent(
+      (filePath) => searchClaudeFile(filePath, term, mayMatch, store),
+      { limit: FILE_READ_CONCURRENCY },
+    )
     .filter((result): result is SearchResult => result !== null)
     .toArray();
 }
@@ -126,6 +163,7 @@ async function searchClaudeFile(
   filePath: string,
   term: ParsedSearchTerm,
   mayMatch: TextPrefilter,
+  store: SummaryStore,
 ): Promise<SearchResult | null> {
   const bytes = await readFileBytes(filePath);
   // Latin1 keeps ASCII bytes as they are, so a whole file is checked without decoding UTF-8.
@@ -140,7 +178,7 @@ async function searchClaudeFile(
   if (!hit?.matchRole) return null;
 
   // Only files with a match pay for the full parse that builds the summary.
-  const parse = await parseClaudeSession(filePath);
+  const parse = withProjectDir(await store.summary(filePath));
   if (parse.kind !== "session") return null;
   const { session } = parse;
 
@@ -176,9 +214,16 @@ export type ClaudeParse =
   | { kind: "no-session" }
   | { kind: "session"; session: SessionSummary };
 
-export async function parseClaudeSession(
-  filePath: string,
-): Promise<ClaudeParse> {
+/**
+ * The version of what `parseClaudeFile` gives. Bump it whenever that changes
+ * (`parseClaudeRecords`, `readJsonlObjects`, `parseJsonLine`, anything they
+ * call): rows written under another version are parsed again, and rows
+ * written under this one are served as they are.
+ */
+const SUMMARY_VERSION = 1;
+
+/** What parsing a session file gives. Nothing but the file's bytes and path may reach it: the store keeps it. */
+async function parseClaudeFile(filePath: string): Promise<FileSummary> {
   const bytes = await readFileBytes(filePath);
   if (!bytes) return { kind: "unreadable" };
 
@@ -187,11 +232,24 @@ export async function parseClaudeSession(
     parseJsonlBytes(bytes, asClaudeRecord),
   );
   if (!session) return { kind: "no-session" };
+  return { kind: "session", session };
+}
+
+export async function parseClaudeSession(
+  filePath: string,
+): Promise<ClaudeParse> {
+  return withProjectDir(await parseClaudeFile(filePath));
+}
+
+/** The project directory is looked up here, on every read, because it depends on `HOME` and on which folders exist. */
+function withProjectDir(summary: FileSummary): ClaudeParse {
+  if (summary.kind !== "session") return summary;
+  const { session } = summary;
   return {
     kind: "session",
     session: {
       ...session,
-      projectDir: claudeProjectDir(session.cwd, filePath),
+      projectDir: claudeProjectDir(session.cwd, session.backingRef),
     },
   };
 }

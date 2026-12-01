@@ -1,0 +1,175 @@
+import { expect, test } from "bun:test";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  type FileSummary,
+  openSummaryStore,
+  type SessionFacts,
+} from "./summary-store";
+
+const NO_SESSION: FileSummary = { kind: "no-session" };
+
+function factsFor(path: string): SessionFacts {
+  return {
+    id: "s1",
+    source: "claude",
+    cwd: "/x",
+    title: "",
+    firstMessage: "hello",
+    startedAt: "",
+    lastActiveAt: "",
+    backingRef: path,
+    skillEval: false,
+  };
+}
+
+/** A scratch directory holding a cache file and one session file. */
+function withScratch(
+  body: (scratch: { cacheFile: string; path: string }) => Promise<void>,
+) {
+  return async () => {
+    const dir = mkdtempSync(join(tmpdir(), "claude-store-"));
+    try {
+      const path = join(dir, "session.jsonl");
+      writeFileSync(path, "first\n");
+      await body({ cacheFile: join(dir, "sessions.sqlite"), path });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+}
+
+/** A parser that counts its calls and gives `result`, after running `during` on each call. */
+function countingParser(
+  result: (path: string) => FileSummary,
+  during?: (path: string) => void,
+) {
+  const calls: string[] = [];
+  return {
+    calls,
+    parse: async (path: string): Promise<FileSummary> => {
+      calls.push(path);
+      during?.(path);
+      return result(path);
+    },
+  };
+}
+
+test(
+  "an unchanged file is parsed once",
+  withScratch(async ({ cacheFile, path }) => {
+    const parser = countingParser((p) => ({
+      kind: "session",
+      session: factsFor(p),
+    }));
+    const store = openSummaryStore(cacheFile, parser.parse, 1);
+    const first = await store.summary(path);
+    expect(await store.summary(path)).toEqual(first);
+    // A later run sees the same row.
+    const later = openSummaryStore(cacheFile, parser.parse, 1);
+    expect(await later.summary(path)).toEqual(first);
+    expect(parser.calls).toEqual([path]);
+  }),
+);
+
+test(
+  "a file with no session is parsed once",
+  withScratch(async ({ cacheFile, path }) => {
+    const parser = countingParser(() => NO_SESSION);
+    const store = openSummaryStore(cacheFile, parser.parse, 1);
+    expect(await store.summary(path)).toEqual(NO_SESSION);
+    expect(await store.summary(path)).toEqual(NO_SESSION);
+    expect(parser.calls).toEqual([path]);
+  }),
+);
+
+test(
+  "a file that grew is parsed again",
+  withScratch(async ({ cacheFile, path }) => {
+    const parser = countingParser(() => NO_SESSION);
+    const store = openSummaryStore(cacheFile, parser.parse, 1);
+    await store.summary(path);
+    appendFileSync(path, "second\n");
+    await store.summary(path);
+    expect(parser.calls).toEqual([path, path]);
+  }),
+);
+
+test(
+  "a file appended while it is being parsed is parsed again on the next run",
+  withScratch(async ({ cacheFile, path }) => {
+    let appended = false;
+    const parser = countingParser(
+      () => NO_SESSION,
+      () => {
+        if (appended) return;
+        appended = true;
+        appendFileSync(path, "second\n");
+      },
+    );
+    const store = openSummaryStore(cacheFile, parser.parse, 1);
+    await store.summary(path);
+    await store.summary(path);
+    expect(parser.calls).toEqual([path, path]);
+    // The second parse started after the append, so the row is now current.
+    await store.summary(path);
+    expect(parser.calls).toEqual([path, path]);
+  }),
+);
+
+test(
+  "a row written by another version is parsed again, even one written after the cache was opened",
+  withScratch(async ({ cacheFile, path }) => {
+    const parser = countingParser(() => NO_SESSION);
+    const older = openSummaryStore(cacheFile, parser.parse, 1);
+    const newer = openSummaryStore(cacheFile, parser.parse, 2);
+    await newer.summary(path);
+    expect(parser.calls).toEqual([path]);
+    await older.summary(path);
+    expect(parser.calls).toEqual([path, path]);
+  }),
+);
+
+test(
+  "a file that could not be read is not stored",
+  withScratch(async ({ cacheFile, path }) => {
+    let result: FileSummary = { kind: "unreadable" };
+    const parser = countingParser(() => result);
+    const store = openSummaryStore(cacheFile, parser.parse, 1);
+    expect(await store.summary(path)).toEqual({ kind: "unreadable" });
+    result = { kind: "session", session: factsFor(path) };
+    expect(await store.summary(path)).toEqual(result);
+    expect(parser.calls).toEqual([path, path]);
+  }),
+);
+
+test(
+  "pruned paths are parsed again, kept ones are not",
+  withScratch(async ({ cacheFile, path }) => {
+    const other = `${path}.other`;
+    writeFileSync(other, "other\n");
+    const parser = countingParser(() => NO_SESSION);
+    const store = openSummaryStore(cacheFile, parser.parse, 1);
+    await store.summary(path);
+    await store.summary(other);
+    store.prune([path]);
+    await store.summary(path);
+    await store.summary(other);
+    expect(parser.calls).toEqual([path, other, other]);
+  }),
+);
+
+test(
+  "a store whose database cannot be used parses every time and never throws",
+  withScratch(async ({ cacheFile, path }) => {
+    const parser = countingParser(() => NO_SESSION);
+    // `cacheFile` is a regular file, so no database can live below it.
+    writeFileSync(cacheFile, "");
+    const store = openSummaryStore(join(cacheFile, "inside"), parser.parse, 1);
+    await store.summary(path);
+    await store.summary(path);
+    store.prune([]);
+    expect(parser.calls).toEqual([path, path]);
+  }),
+);
