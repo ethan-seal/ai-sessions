@@ -1,11 +1,11 @@
 ---
 # claude-sessions-vdwg
 title: Search Claude sessions through a trigram index in the cache
-status: todo
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-22T16:05:10Z
-updated_at: 2026-12-01T19:20:02Z
+updated_at: 2026-12-01T20:17:01Z
 blocked_by:
     - claude-sessions-xm7f
 ---
