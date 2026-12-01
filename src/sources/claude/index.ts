@@ -84,7 +84,8 @@ interface ToolUseBlock {
 
 interface ToolResultBlock {
   type: "tool_result";
-  content: string | TextBlock[];
+  /** Absent when Claude Code wrote a result without output; records are cast unchecked. */
+  content?: string | TextBlock[];
 }
 
 type ContentBlock = TextBlock | ToolUseBlock | ToolResultBlock;
@@ -371,13 +372,14 @@ function stringifyToolInput(input: Record<string, unknown>): string {
   }
 }
 
-/** The texts a tool result holds: its string, or each sub-block's text. */
-function toolResultTexts(content: string | TextBlock[]): string[] {
+/** The texts a tool result holds: its string, or each sub-block's text; none without content. */
+function toolResultTexts(content: string | TextBlock[] | undefined): string[] {
   if (typeof content === "string") return [content];
+  if (!Array.isArray(content)) return [];
   return content.map((block) => block.text);
 }
 
-function toolResultText(content: string | TextBlock[]): string {
+function toolResultText(content: string | TextBlock[] | undefined): string {
   return toolResultTexts(content).join("\n");
 }
 

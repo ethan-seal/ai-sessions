@@ -236,3 +236,49 @@ for (const seed of historySeeds()) {
     }
   });
 }
+
+test("a matching message beside a tool result without content stays searchable and shown", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "claude-no-content-"));
+  try {
+    const projectsDir = join(scratch, "projects");
+    mkdirSync(join(projectsDir, "-x"), { recursive: true });
+    const record = (sessionId: string, content: unknown) =>
+      `${JSON.stringify({
+        type: "user",
+        sessionId,
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: { role: "user", content },
+      })}\n`;
+    writeFileSync(
+      join(projectsDir, "-x", "s1.jsonl"),
+      record("s1", [{ type: "text", text: "zebra" }, { type: "tool_result" }]),
+    );
+    writeFileSync(join(projectsDir, "-x", "s2.jsonl"), record("s2", "zebra"));
+
+    const source = createClaudeSource(
+      projectsDir,
+      join(scratch, "sessions.sqlite"),
+    );
+    const results = [...(await source.search(parseTerm("zebra")))].sort(
+      (a, b) => (a.session.id < b.session.id ? -1 : 1),
+    );
+    expect(
+      results.map((result) => [result.session.id, result.preview]),
+    ).toEqual([
+      ["s1", "zebra"],
+      ["s2", "zebra"],
+    ]);
+
+    const [first] = results;
+    if (!first) throw new Error("no search results");
+    const transcript = await source.loadTranscript(first.session);
+    expect(transcript.entries.map((entry) => [entry.role, entry.text])).toEqual(
+      [
+        ["user", "zebra"],
+        ["tool_result", ""],
+      ],
+    );
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});

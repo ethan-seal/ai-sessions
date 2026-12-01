@@ -216,12 +216,6 @@ interface Planter {
   readonly planted: { word: string; role: WordRole }[];
 }
 
-interface BuildContext {
-  readonly planter: Planter;
-  /** A `tool_result` without `content` makes search drop its record (claude-sessions-r4wb). */
-  readonly allowMissingResultContent: boolean;
-}
-
 /**
  * Creates a temporary projects directory and a seeded sequence of changes to it.
  * The caller must `dispose()` it.
@@ -487,11 +481,7 @@ function buildRecord(
   // Meta records are never searched, so they hold no word.
   const wantWord = !isMeta && rng.chance(0.35);
   const planter = newPlanter(world, wantWord);
-  const context: BuildContext = {
-    planter,
-    allowMissingResultContent: !wantWord,
-  };
-  const content = buildContent(rng, kind, context);
+  const content = buildContent(rng, kind, planter);
   return {
     type,
     isMeta,
@@ -540,9 +530,8 @@ function phrase(rng: Rng): string {
 function buildContent(
   rng: Rng,
   kind: RecordKind,
-  context: BuildContext,
+  planter: Planter,
 ): string | readonly BlockSpec[] {
-  const { planter } = context;
   switch (kind) {
     case "prompt":
     case "meta": {
@@ -562,7 +551,7 @@ function buildContent(
         : [{ type: "text", text: rng.pick([" ", "\n", " \t\n "]) }];
     case "results":
       return Array.from({ length: 1 + rng.int(3) }, () =>
-        toolResultBlock(rng, context),
+        toolResultBlock(rng, planter),
       );
     case "reply": {
       if (rng.chance(0.3)) return planter.plant(phrase(rng), "assistant");
@@ -572,14 +561,13 @@ function buildContent(
               type: "text" as const,
               text: planter.plant(phrase(rng), "assistant"),
             }
-          : toolUseBlock(rng, context),
+          : toolUseBlock(rng, planter),
       );
     }
   }
 }
 
-function toolUseBlock(rng: Rng, context: BuildContext): BlockSpec {
-  const { planter } = context;
+function toolUseBlock(rng: Rng, planter: Planter): BlockSpec {
   const name = rng.chance(0.8)
     ? planter.plant(rng.pick(TOOL_NAMES), "tool", "_")
     : undefined;
@@ -600,9 +588,8 @@ function toolUseBlock(rng: Rng, context: BuildContext): BlockSpec {
   return { type: "tool_use", name, input };
 }
 
-function toolResultBlock(rng: Rng, context: BuildContext): BlockSpec {
-  const { planter } = context;
-  const variants: (() => BlockSpec)[] = [
+function toolResultBlock(rng: Rng, planter: Planter): BlockSpec {
+  return rng.pick<() => BlockSpec>([
     () => ({
       type: "tool_result",
       content: planter.plant(phrase(rng), "tool"),
@@ -614,11 +601,8 @@ function toolResultBlock(rng: Rng, context: BuildContext): BlockSpec {
       ),
     }),
     () => ({ type: "tool_result", content: [] }),
-  ];
-  if (context.allowMissingResultContent) {
-    variants.push(() => ({ type: "tool_result", content: undefined }));
-  }
-  return rng.pick(variants)();
+    () => ({ type: "tool_result", content: undefined }),
+  ])();
 }
 
 function subBlock(rng: Rng, planter: Planter): SubBlockSpec {
