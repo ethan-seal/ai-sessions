@@ -1,10 +1,11 @@
 ---
 # claude-sessions-psrs
 title: Tell an unreadable Claude session file apart from one with no session
-status: todo
+status: completed
 type: task
+priority: normal
 created_at: 2026-11-22T22:20:36Z
-updated_at: 2026-11-22T22:20:36Z
+updated_at: 2026-12-01T19:33:03Z
 blocking:
     - claude-sessions-xm7f
 ---
