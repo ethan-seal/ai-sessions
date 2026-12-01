@@ -1,11 +1,11 @@
 ---
 # claude-sessions-r4wb
 title: Keep Claude search results when a matching message has a tool result without content
-status: todo
+status: completed
 type: bug
 priority: normal
 created_at: 2026-11-22T16:40:09Z
-updated_at: 2026-11-29T22:12:52Z
+updated_at: 2026-12-01T19:40:30Z
 blocked_by:
     - claude-sessions-jkd0
 ---
