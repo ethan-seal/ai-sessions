@@ -5,23 +5,23 @@ status: draft
 type: epic
 priority: normal
 created_at: 2026-12-01T20:48:26Z
-updated_at: 2026-12-01T21:21:17Z
+updated_at: 2026-12-01T21:28:40Z
 ---
 
 ## Review
 
 **Decision: omp and Codex sessions get the cache Claude Code sessions have; OpenCode waits on a finding.**
 
-- Each gets a per-file summary cache for `list` and a trigram index for `search`; OpenCode has no files to stamp
+- Each gets a saved copy of each session's title and date, so `list` stops rereading every file, and a search index, so `search` stops reading every file; OpenCode keeps its sessions in one database, and there is no way yet to tell when a saved copy of one is out of date
 - Each source keeps its own cache file beside Claude's (`omp.sqlite`, `codex.sqlite`); results do not change, only speed
-- The gain is large for omp and small for Codex, whose `list` already comes from its state database (table below)
-- Each source gets a seeded generator of session directories for tests, so every cached or indexed answer is compared with a fresh scan
+- The gain is large for omp and small for Codex, whose `list` already comes from Codex's own `~/.codex/state_5.sqlite` (table below)
+- Tests build fake omp and Codex session folders and check that the fast answers match a full read of the files
 
 **Breaks or can't be undone:** nothing. Two new cache files; deleting the cache directory is safe.
 
-**Not in this epic:** OpenCode caching or indexing, until claude-sessions-mnf1 is answered; the Claude style nits the review rounds left (duplicate `asObject` and `stringValue` in the Codex and omp sources, `messageRows` pushing to an outer array), not planned.
+**Not in this epic:** OpenCode caching or indexing, until claude-sessions-mnf1 is answered; small code tidy-ups the reviews flagged in the Codex, omp and Claude code, not planned.
 
-**My choices, unconfirmed:** a cache file per source, Claude's keeping `sessions.sqlite`; the indexing notice also fires past 100 MB (claude-sessions-3zbg); Codex's two beans filed although the measured gain is small, because the epic's aim is every source.
+**My choices, unconfirmed:** a cache file per source, Claude's keeping `sessions.sqlite`; the "Indexing session history…" message also shows when more than 100 MB of omp history needs indexing (claude-sessions-3zbg); Codex's two beans filed although the measured gain is small, because the epic's aim is every source.
 
 ## Measured state, 2026-12-01
 
@@ -29,8 +29,8 @@ updated_at: 2026-12-01T21:21:17Z
 |---|---|---|
 | Claude Code (cached) | 224 ms | 344 ms |
 | omp (96 files, 972 MB) | 851 to 1,000 ms | 1,032 to 1,090 ms |
-| Codex with state database | 1 to 3 ms | 126 to 149 ms |
-| Codex without it (copy of the rollouts) | 216 to 358 ms | 393 to 409 ms |
+| Codex with `state_5.sqlite` | 1 to 3 ms | 126 to 149 ms |
+| Codex without it (session files only) | 216 to 358 ms | 393 to 409 ms |
 | OpenCode | 25 to 28 ms | 213 to 345 ms |
 
 ## Subtasks, in order
