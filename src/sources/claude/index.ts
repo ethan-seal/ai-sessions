@@ -371,9 +371,14 @@ function stringifyToolInput(input: Record<string, unknown>): string {
   }
 }
 
+/** The texts a tool result holds: its string, or each sub-block's text. */
+function toolResultTexts(content: string | TextBlock[]): string[] {
+  if (typeof content === "string") return [content];
+  return content.map((block) => block.text);
+}
+
 function toolResultText(content: string | TextBlock[]): string {
-  if (typeof content === "string") return content;
-  return content.map((block) => block.text).join("\n");
+  return toolResultTexts(content).join("\n");
 }
 
 function cleanMessageContent(content: string | ContentBlock[]): string {
@@ -414,11 +419,7 @@ function extractSearchableText(
         } catch {}
         if (block.name) parts.push(block.name);
       } else if (block.type === "tool_result") {
-        if (typeof block.content === "string") {
-          parts.push(block.content);
-        } else {
-          parts.push(...block.content.map((sub) => sub.text).filter(Boolean));
-        }
+        parts.push(...toolResultTexts(block.content).filter(Boolean));
       }
     }
   }
@@ -465,14 +466,12 @@ function matchRoleInRecord(
       } catch {}
     }
     if (block.type === "tool_result") {
-      if (typeof block.content === "string" && matchesTerm(block.content, term))
-        return "tool";
       if (
-        Array.isArray(block.content) &&
-        block.content.some((sub) => sub.text && matchesTerm(sub.text, term))
-      ) {
+        toolResultTexts(block.content).some(
+          (text) => text && matchesTerm(text, term),
+        )
+      )
         return "tool";
-      }
     }
   }
 
