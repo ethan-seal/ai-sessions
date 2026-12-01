@@ -171,7 +171,17 @@ export function getClaudeResumeTarget(session: SessionSummary): ResumeTarget {
 export async function parseClaudeSession(
   filePath: string,
 ): Promise<SessionSummary | null> {
-  return parseClaudeRecords(filePath, await readClaudeRecords(filePath));
+  const session = parseClaudeRecords(
+    filePath,
+    await readClaudeRecords(filePath),
+  );
+  if (!session) return null;
+  return { ...session, projectDir: claudeProjectDir(session.cwd, filePath) };
+}
+
+/** Without a `cwd` the project directory depends on which folders exist, not only on the session file. */
+function claudeProjectDir(cwd: string, filePath: string): string {
+  return cwd ? tildify(cwd) : dirNameToPath(basename(join(filePath, "..")));
 }
 
 function transcriptEntriesForRecord(record: JsonlRecord): TranscriptEntry[] {
@@ -224,7 +234,7 @@ function transcriptEntriesForRecord(record: JsonlRecord): TranscriptEntry[] {
 function parseClaudeRecords(
   filePath: string,
   records: readonly JsonlRecord[],
-): SessionSummary | null {
+): Omit<SessionSummary, "projectDir"> | null {
   const timestamps = records
     .flatMap((record) => (record.timestamp ? [record.timestamp] : []))
     .sort();
@@ -241,14 +251,9 @@ function parseClaudeRecords(
   if (!sessionId || !firstMessage) return null;
 
   const cwd = userRecords.find((record) => record.cwd)?.cwd ?? "";
-  const projectDir = cwd
-    ? tildify(cwd)
-    : dirNameToPath(basename(join(filePath, "..")));
-
   return {
     id: sessionId,
     source: "claude",
-    projectDir,
     cwd,
     title: "",
     firstMessage: singleLine(firstMessage),
