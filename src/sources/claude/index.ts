@@ -22,6 +22,7 @@ import {
 import {
   bufferLines,
   parseJsonLine,
+  parseJsonlBytes,
   readFileBytes,
   readJsonlObjects,
 } from "../../shared/jsonl";
@@ -103,7 +104,7 @@ export async function discoverClaudeSessions(
 ): Promise<SessionSummary[]> {
   return from(await getClaudeJsonlPaths(projectsDir))
     .mapConcurrent(parseClaudeSession, { limit: FILE_READ_CONCURRENCY })
-    .filter((session): session is SessionSummary => session !== null)
+    .flatMap((parse) => (parse.kind === "session" ? [parse.session] : []))
     .toArray();
 }
 
@@ -139,8 +140,9 @@ async function searchClaudeFile(
   if (!hit?.matchRole) return null;
 
   // Only files with a match pay for the full parse that builds the summary.
-  const session = await parseClaudeSession(filePath);
-  if (!session) return null;
+  const parse = await parseClaudeSession(filePath);
+  if (parse.kind !== "session") return null;
+  const { session } = parse;
 
   const extracted = extractSearchableText(hit.record);
   const matchedText = extracted ? singleLine(extracted.text) : "";
@@ -168,15 +170,30 @@ export function getClaudeResumeTarget(session: SessionSummary): ResumeTarget {
   };
 }
 
+/** What a session file holds. `unreadable` is not `no-session`: the file may hold a session that a later read finds. */
+export type ClaudeParse =
+  | { kind: "unreadable" }
+  | { kind: "no-session" }
+  | { kind: "session"; session: SessionSummary };
+
 export async function parseClaudeSession(
   filePath: string,
-): Promise<SessionSummary | null> {
+): Promise<ClaudeParse> {
+  const bytes = await readFileBytes(filePath);
+  if (!bytes) return { kind: "unreadable" };
+
   const session = parseClaudeRecords(
     filePath,
-    await readClaudeRecords(filePath),
+    parseJsonlBytes(bytes, asClaudeRecord),
   );
-  if (!session) return null;
-  return { ...session, projectDir: claudeProjectDir(session.cwd, filePath) };
+  if (!session) return { kind: "no-session" };
+  return {
+    kind: "session",
+    session: {
+      ...session,
+      projectDir: claudeProjectDir(session.cwd, filePath),
+    },
+  };
 }
 
 /** Without a `cwd` the project directory depends on which folders exist, not only on the session file. */

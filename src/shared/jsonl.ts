@@ -40,7 +40,14 @@ export async function readJsonlObjects<T>(
 ): Promise<T[]> {
   const bytes = await readFileBytes(filePath);
   if (!bytes) return [];
+  return parseJsonlBytes(bytes, parse);
+}
 
+/** Every parseable record in already-read JSONL bytes. */
+export function parseJsonlBytes<T>(
+  bytes: Buffer,
+  parse: (value: unknown) => T | null,
+): T[] {
   return bytes
     .toString("utf-8")
     .split("\n")

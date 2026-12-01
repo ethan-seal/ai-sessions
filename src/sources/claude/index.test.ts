@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseTerm } from "../../domain/search";
@@ -9,9 +16,10 @@ import { createClaudeSource, parseClaudeSession } from "./index";
 const FIXTURES = join(import.meta.dir, "fixtures");
 
 async function parseFixture(name: string) {
-  const session = await parseClaudeSession(join(FIXTURES, `${name}.jsonl`));
-  if (!session) throw new Error(`fixture ${name} did not parse`);
-  return session;
+  const parse = await parseClaudeSession(join(FIXTURES, `${name}.jsonl`));
+  if (parse.kind !== "session")
+    throw new Error(`fixture ${name} did not parse`);
+  return parse.session;
 }
 
 test("flags claude -p sessions with temporary eval commands as skill evals", async () => {
@@ -32,6 +40,49 @@ test("does not flag names that only resemble eval commands", async () => {
   expect((await parseFixture("headless-lookalike-names")).skillEval).toBe(
     false,
   );
+});
+
+/** Parses a file holding `content`, made unreadable when `mode` is 0. */
+async function parseGeneratedFile(content: string, mode = 0o644) {
+  const dir = mkdtempSync(join(tmpdir(), "claude-parse-"));
+  try {
+    const filePath = join(dir, "session.jsonl");
+    writeFileSync(filePath, content, { mode });
+    chmodSync(filePath, mode);
+    return await parseClaudeSession(filePath);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test.skipIf(process.getuid?.() === 0)(
+  "an unreadable file is not a file with no session",
+  async () => {
+    expect(await parseGeneratedFile("", 0o000)).toEqual({ kind: "unreadable" });
+  },
+);
+
+test("a missing file is unreadable", async () => {
+  expect(
+    await parseClaudeSession(join(tmpdir(), "claude-no-such-file.jsonl")),
+  ).toEqual({
+    kind: "unreadable",
+  });
+});
+
+test("an empty file has no session", async () => {
+  expect(await parseGeneratedFile("")).toEqual({ kind: "no-session" });
+});
+
+test("a file with records but no prompt has no session", async () => {
+  const record = {
+    type: "user",
+    sessionId: "s1",
+    message: { role: "user", content: "<command-name>/clear</command-name>" },
+  };
+  expect(await parseGeneratedFile(`${JSON.stringify(record)}\n`)).toEqual({
+    kind: "no-session",
+  });
 });
 
 test("discovers sessions only from the projects directory the source was built for", async () => {
