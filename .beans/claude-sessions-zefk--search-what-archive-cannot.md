@@ -5,7 +5,7 @@ status: draft
 type: epic
 priority: normal
 created_at: 2026-12-01T21:28:49Z
-updated_at: 2026-12-01T21:49:29Z
+updated_at: 2026-12-01T21:56:43Z
 ---
 
 ## Review
@@ -29,8 +29,8 @@ updated_at: 2026-12-01T21:49:29Z
 | claude-sessions-1rs3 Search Claude subagent transcripts and link hits to the session that launched them | none | yes | yes |
 | claude-sessions-3uqb Collapse resumed and forked sessions into one family in list and search | none | yes | no |
 | claude-sessions-7mg3 Match a search word's spelling variants: data flow, data-flow, dataflow | o0r9 | no | no |
-| claude-sessions-9ccm Filter search by role | none | yes | yes |
-| claude-sessions-lbln Group search hits per session and rank sessions by hits | ui54, 9ccm | no | yes |
+| claude-sessions-9ccm Filter search by role | qgv7 | no | yes |
+| claude-sessions-lbln Group search hits per session and rank sessions by hits | ui54, 9ccm, qgv7, lzrl | no | yes |
 | claude-sessions-8370 Split long sessions into episodes and name each hit's | ui54, lbln | no | yes |
 | claude-sessions-adt5 Expand search words through a user-edited synonym file | 7mg3, o0r9 | no | no |
 | claude-sessions-nmlj Link Claude sessions to the git commits they made | 1rs3, 6e2d | no | no |

@@ -5,7 +5,7 @@ status: draft
 type: epic
 priority: normal
 created_at: 2026-12-01T21:28:49Z
-updated_at: 2026-12-01T21:49:29Z
+updated_at: 2026-12-01T21:56:42Z
 ---
 
 ## Review
@@ -26,9 +26,9 @@ updated_at: 2026-12-01T21:49:29Z
 
 | Bean | Blocked by | Workable now | Reviewed |
 |---|---|---|---|
-| claude-sessions-o0r9 Search with AND words, quoted phrases, OR and exclusions | oi4q, 3zbg, 50oq, 9ccm | no | yes |
-| claude-sessions-14tv Search several queries in one call and merge their hits by session | o0r9, oi4q, 3zbg, 50oq, lbln | no | yes |
-| claude-sessions-8i0q Scope list and search to a project with --project and --all | ui54, 9ccm | no | yes |
-| claude-sessions-s5wo Limit search results with --limit | lzrl, lbln | no | yes |
-| claude-sessions-amk0 Choose the search order with --sort time or hits | lzrl, lbln, s5wo | no | yes |
+| claude-sessions-o0r9 Search with AND words, quoted phrases, OR and exclusions | oi4q, 3zbg, 50oq, 9ccm, qgv7 | no | yes |
+| claude-sessions-14tv Search several queries in one call and merge their hits by session | o0r9, oi4q, 3zbg, 50oq, lbln, qgv7 | no | yes |
+| claude-sessions-8i0q Scope list and search to a project with --project and --all | ui54, 9ccm, qgv7 | no | yes |
+| claude-sessions-s5wo Limit search results with --limit | lzrl, lbln, qgv7 | no | yes |
+| claude-sessions-amk0 Choose the search order with --sort time or hits | lzrl, lbln, s5wo, qgv7 | no | yes |
 | claude-sessions-vcxu Print list, search and show as JSON or JSONL | qgv7, lbln, uegy, 6y69 | no | yes |

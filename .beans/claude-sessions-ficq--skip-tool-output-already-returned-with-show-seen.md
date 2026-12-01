@@ -3,13 +3,15 @@
 title: Skip tool output already returned with show --seen
 status: draft
 type: feature
+priority: normal
 created_at: 2026-12-01T21:38:02Z
-updated_at: 2026-12-01T21:38:02Z
+updated_at: 2026-12-01T21:56:29Z
 parent: claude-sessions-nrli
 blocked_by:
     - claude-sessions-uegy
     - claude-sessions-kmjd
     - claude-sessions-e6uv
+    - claude-sessions-qgv7
 ---
 
 ## Review

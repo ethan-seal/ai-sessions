@@ -10,11 +10,10 @@ parent: claude-sessions-nrli
 
 ## Review
 
-**Decision: Codex sessions show and search their custom tool calls (`apply_patch`, `exec`) and the outputs, as they already do for `exec_command`.**
+**Decision: Codex sessions show and search the patches (`apply_patch`) and scripts (`exec`) Codex ran, and what they printed, as they already do for `exec_command`.**
 
-- A transcript gap, not a new view: Codex records patches and scripts as `custom_tool_call` and `custom_tool_call_output`, which `show` skips, so a Codex session reads as if its edits never happened.
-- The entries look like the existing tool entries: `[tool_call: apply_patch]` and the patch, then `[tool_result]` and the output.
-- Only the Codex source changes; they are also matched by `search`.
+- A transcript gap, not a new view: Codex sessions leave out the patches and scripts Codex ran and what they printed, so a Codex session reads as if its edits never happened.
+- Only Codex sessions change; Claude sessions show and search as before. Text in these patches and outputs is also found by `search`.
 
 | Situation | What you'll see |
 |---|---|
@@ -33,7 +32,7 @@ parent: claude-sessions-nrli
 
 ### Commit 1: Codex entries for custom tool calls
 
-`codexResponseItemEntry` handles `custom_tool_call` like `function_call` (the call's `input` where `function_call` has `arguments`) and `custom_tool_call_output` like `function_call_output`, with the output taken from a string or from the text of each `input_text` block joined by newlines. Both appear in `show` and `search`, and an empty output gives no entry, as today.
+In `codexResponseItemEntry`, `custom_tool_call` joins the existing `function_call` branch (`payloadType === "function_call" || payloadType === "custom_tool_call"`, input from `stringValue(payload.arguments) || stringValue(payload.input)`), so both build the same `[tool_call: name]` text. `custom_tool_call_output` gets its own case whose text is `codexContentText(payload.output).trim()`, the joiner the module already has for a string or a list of `{text}` blocks; an empty output gives no entry, as today. The `function_call_output` branch stays on `stringValue`, so list-shaped function outputs stay hidden as today.
 
 ## Verify
 
@@ -50,10 +49,6 @@ parent: claude-sessions-nrli
 ### Manual
 
 - `search` for a path edited by a real `apply_patch` call finds that session (the Codex search reads the fixed rollout directory, so no test seam).
-
-## Do not
-
-- Do not let these entries into `codexFirstUserMessage`: a session's first message stays a user message.
 
 ---
 

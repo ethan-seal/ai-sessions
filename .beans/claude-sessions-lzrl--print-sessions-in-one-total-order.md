@@ -5,8 +5,10 @@ status: draft
 type: feature
 priority: normal
 created_at: 2026-12-01T21:34:45Z
-updated_at: 2026-12-01T21:45:00Z
+updated_at: 2026-12-01T21:56:28Z
 parent: claude-sessions-pbwe
+blocked_by:
+    - claude-sessions-qgv7
 ---
 
 ## Review
@@ -26,7 +28,7 @@ parent: claude-sessions-pbwe
 
 **Breaks or can't be undone:** the order of `search` results changes once; nothing is stored.
 
-**Not in this bean:** `--limit` and `--sort` on search (the "search limit/sort" bean of claude-sessions-dmt8, which should be blocked by this one); a count line that stays put while sessions are added (the "Found N sessions" line comes first and changes with any new match; not planned).
+**Not in this bean:** ranking search by hits, which claude-sessions-lbln makes the default order, with this order as its tie-break; `--limit` and `--sort` on search (claude-sessions-s5wo, claude-sessions-amk0); a count line that stays put while sessions are added (the "Found N sessions" line comes first and changes with any new match; not planned).
 
 **My choices, unconfirmed:** most recently active first for search, as `list` does, though the printed date is the start; local-zone times kept, so a run under another `TZ` prints other hours.
 

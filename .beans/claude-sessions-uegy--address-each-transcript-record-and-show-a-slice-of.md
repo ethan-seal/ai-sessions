@@ -3,9 +3,12 @@
 title: Address each transcript record and show a slice of one with --records
 status: draft
 type: feature
+priority: normal
 created_at: 2026-12-01T21:32:45Z
-updated_at: 2026-12-01T21:32:45Z
+updated_at: 2026-12-01T21:56:29Z
 parent: claude-sessions-nrli
+blocked_by:
+    - claude-sessions-qgv7
 ---
 
 ## Review

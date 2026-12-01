@@ -5,7 +5,7 @@ status: draft
 type: epic
 priority: normal
 created_at: 2026-12-01T21:28:49Z
-updated_at: 2026-12-01T21:49:29Z
+updated_at: 2026-12-01T21:56:43Z
 ---
 
 ## Review
@@ -26,12 +26,12 @@ updated_at: 2026-12-01T21:49:29Z
 
 | Bean | Blocked by | Workable now | Reviewed |
 |---|---|---|---|
-| claude-sessions-uegy Address each transcript record and show a slice of one with --records | none | yes | yes |
-| claude-sessions-6y69 Print a record address on each search hit | uegy | no | yes |
-| claude-sessions-bb6w Show only the turns around a term with show --around | uegy | no | yes |
-| claude-sessions-hp6f List Codex custom tool calls in the transcript | none | yes | no |
-| claude-sessions-pt7g Carry tool-call facts on transcript entries | uegy, hp6f | no | no |
-| claude-sessions-kmjd Show a rule-based digest of a session with show --digest | uegy, bb6w, pt7g | no | no |
-| claude-sessions-e6uv Cap show and search output with --max-bytes and --snippet | uegy, s5wo, bb6w, kmjd | no | no |
-| claude-sessions-ficq Skip tool output already returned with show --seen | uegy, kmjd, e6uv | no | no |
-| claude-sessions-wz08 Print search hits one line per session with --compact | 6y69, lbln, ui54, e6uv | no | no |
+| claude-sessions-uegy Address each transcript record and show a slice of one with --records | qgv7 | no | yes |
+| claude-sessions-6y69 Print a record address on each search hit | uegy, qgv7 | no | yes |
+| claude-sessions-bb6w Show only the turns around a term with show --around | uegy, qgv7 | no | yes |
+| claude-sessions-hp6f List Codex custom tool calls in the transcript | none | yes | yes |
+| claude-sessions-pt7g Carry tool-call facts on transcript entries | uegy, hp6f, qgv7 | no | yes |
+| claude-sessions-kmjd Show a rule-based digest of a session with show --digest | uegy, bb6w, pt7g, qgv7 | no | no |
+| claude-sessions-e6uv Cap show and search output with --max-bytes and --snippet | uegy, s5wo, bb6w, kmjd, qgv7 | no | no |
+| claude-sessions-ficq Skip tool output already returned with show --seen | uegy, kmjd, e6uv, qgv7 | no | no |
+| claude-sessions-wz08 Print search hits one line per session with --compact | 6y69, lbln, ui54, e6uv, qgv7 | no | no |

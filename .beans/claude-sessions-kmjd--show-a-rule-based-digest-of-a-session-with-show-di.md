@@ -3,13 +3,15 @@
 title: Show a rule-based digest of a session with show --digest
 status: draft
 type: feature
+priority: normal
 created_at: 2026-12-01T21:36:22Z
-updated_at: 2026-12-01T21:36:22Z
+updated_at: 2026-12-01T21:56:29Z
 parent: claude-sessions-nrli
 blocked_by:
     - claude-sessions-uegy
     - claude-sessions-bb6w
     - claude-sessions-pt7g
+    - claude-sessions-qgv7
 ---
 
 ## Review

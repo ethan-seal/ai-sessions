@@ -7,21 +7,15 @@ priority: normal
 tags:
     - refactor
 created_at: 2026-12-01T21:32:52Z
-updated_at: 2026-12-01T21:45:22Z
+updated_at: 2026-12-01T21:56:28Z
 parent: claude-sessions-j6a0
-blocked_by:
-    - claude-sessions-s5wo
-    - claude-sessions-lzrl
-    - claude-sessions-amk0
-    - claude-sessions-8i0q
-    - claude-sessions-ui54
 ---
 
 ## Review
 
 **Refactor: `list`, `search` and `show` get their sessions from `createLibrary(sources)`, three source-neutral async functions returning plain records, instead of each command filtering `discoverSessions` and `searchSessions` output.**
 
-**For:** `Print list, search and show as JSON or JSONL`, which prints these records; `Export the library from the ai-sessions package`, which publishes them; later search options, which then land in one place.
+**For:** `Print list, search and show as JSON or JSONL`, which prints these records; `Export the library from the ai-sessions package`, which publishes them; every bean that adds a `list`, `search` or `show` option or a session field (limit, sort, project scope, query syntax, role filter, ranking, record addresses, digest, budgets, the long-session folders), which is blocked by this one so each lands once, in the library.
 
 **Not in this bean:** `projects` and the package `exports` (the package bean); `resume`, which stays as it is (not planned for the library); the omp global.
 
@@ -35,7 +29,7 @@ blocked_by:
 
 ### Commit 2: Add the library
 
-`createLibrary(sources)` in `src/services/library.ts` returns `sessions(options)`, `search(query, options)` and `session(id)`; `library` binds it to `getSessionSources()`. Each filter option of `list` and `search` at that point (scope, `days`, `includeEvals`, `limit`, `sort`) is an option here with the order and cap the CLI gives; `list`'s per-group cap and positional filter are not. A source that fails is dropped, as today. A doc comment says the library never reads `process.cwd()` and that omitted scope means every project.
+`createLibrary(sources)` in `src/services/library.ts` returns `sessions(options)`, `search(query, options)` and `session(id)`; `library` binds it to `getSessionSources()`. Each filter `list` and `search` have today (`--cwd` scope as a folder, `days`, `includeEvals`) is an option here with the order the CLI gives; `list`'s per-group cap and positional filter are not. A source that fails is dropped, as today. A doc comment says the library never reads `process.cwd()` and that omitted scope means every project.
 
 ```ts
 type Session = { id; source; project; folders; cwd; title; firstMessage; startedAt; lastActiveAt }
@@ -43,7 +37,7 @@ type SessionHit = Session & { match: { role; text; preview } }
 type SessionDetail = Session & { entries: { at; role; text; toolName?; command?; fileRefs? }[] }
 ```
 
-- `project` and `folders` are absolute paths (`untildify` of the summary's); a time is ISO-8601 or `null`, entries' `at` included.
+- `project` and `folders` are absolute paths (`untildify` of the summary's; `folders` is `[project]` until the long-session bug adds every folder); a time is ISO-8601 or `null`, entries' `at` included.
 - `match.text` is the hit's one-line text; `match.preview` is the 100-character snippet `renderSearchResults` cuts today.
 - `session` finds sessions among all of them, evals included, and throws `SessionNotFoundError` (`Session not found: <id>`) or `AmbiguousSessionIdError`.
 
@@ -62,7 +56,7 @@ type SessionDetail = Session & { entries: { at; role; text; toolName?; command?;
 
 New tests in `src/services/library.test.ts`, with fake `SessionSource`s:
 
-- [ ] (commit 2) filters: eval sessions are dropped unless `includeEvals`; `days` keeps `lastActiveAt || startedAt` inside the window; scope keeps a session that ran in the folder; `limit` keeps the newest n.
+- [ ] (commit 2) filters: eval sessions are dropped unless `includeEvals`; `days` keeps `lastActiveAt || startedAt` inside the window; a folder scope keeps a session whose project is that folder.
 - [ ] (commit 2) records: times are ISO or `null` (also entries' `at`); `project` and `folders` are absolute; `match.preview` is at most 100 characters around the match.
 - [ ] (commit 2) `session`: an exact id beats a longer prefix match; a unique prefix gives its entries; an eval session is found; two matches throw the ambiguity error; none throws `Session not found: nope`.
 - [ ] (commit 2) a source that throws leaves the other sources' records.

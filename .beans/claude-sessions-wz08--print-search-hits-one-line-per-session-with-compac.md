@@ -3,14 +3,16 @@
 title: Print search hits one line per session with --compact
 status: draft
 type: feature
+priority: normal
 created_at: 2026-12-01T21:38:20Z
-updated_at: 2026-12-01T21:38:20Z
+updated_at: 2026-12-01T21:56:29Z
 parent: claude-sessions-nrli
 blocked_by:
     - claude-sessions-6y69
     - claude-sessions-lbln
     - claude-sessions-ui54
     - claude-sessions-e6uv
+    - claude-sessions-qgv7
 ---
 
 ## Review

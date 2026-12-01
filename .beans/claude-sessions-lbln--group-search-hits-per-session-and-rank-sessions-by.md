@@ -5,11 +5,13 @@ status: draft
 type: feature
 priority: normal
 created_at: 2026-12-01T21:36:05Z
-updated_at: 2026-12-01T21:48:32Z
+updated_at: 2026-12-01T21:56:29Z
 parent: claude-sessions-zefk
 blocked_by:
     - claude-sessions-ui54
     - claude-sessions-9ccm
+    - claude-sessions-qgv7
+    - claude-sessions-lzrl
 ---
 
 ## Review
@@ -43,7 +45,7 @@ The generator plants one word in several records of a session; `PlantedWord` car
 
 ### Commit 2: Rank sessions and print their hits
 
-The search service orders all sources' results by `hitCount` descending (absent counts as 1), then the weight of `matchRole`, then `lastMatchAt` descending; ties keep source order. `renderSearchResults` prints the table's entry and the header counts sessions.
+The search service orders all sources' results by `hitCount` descending (absent counts as 1), then the weight of `matchRole`, then `lastMatchAt` descending, then claude-sessions-lzrl's `compareSessions`, so equal ranks print in the same order on every run. This is the default order. `renderSearchResults` prints the table's entry and the header counts sessions.
 
 ## Verify
 

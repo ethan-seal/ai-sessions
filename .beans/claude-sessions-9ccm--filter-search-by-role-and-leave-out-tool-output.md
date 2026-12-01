@@ -5,8 +5,10 @@ status: draft
 type: feature
 priority: normal
 created_at: 2026-12-01T21:35:31Z
-updated_at: 2026-12-01T21:48:14Z
+updated_at: 2026-12-01T21:56:28Z
 parent: claude-sessions-zefk
+blocked_by:
+    - claude-sessions-qgv7
 ---
 
 ## Review

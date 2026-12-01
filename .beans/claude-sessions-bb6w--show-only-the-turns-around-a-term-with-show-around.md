@@ -3,11 +3,13 @@
 title: Show only the turns around a term with show --around
 status: draft
 type: feature
+priority: normal
 created_at: 2026-12-01T21:33:50Z
-updated_at: 2026-12-01T21:33:50Z
+updated_at: 2026-12-01T21:56:29Z
 parent: claude-sessions-nrli
 blocked_by:
     - claude-sessions-uegy
+    - claude-sessions-qgv7
 ---
 
 ## Review

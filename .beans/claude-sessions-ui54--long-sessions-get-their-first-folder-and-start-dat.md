@@ -5,7 +5,9 @@ status: draft
 type: bug
 priority: normal
 created_at: 2026-12-01T21:34:58Z
-updated_at: 2026-12-01T21:48:02Z
+updated_at: 2026-12-01T21:56:29Z
+blocked_by:
+    - claude-sessions-qgv7
 ---
 
 ## Review

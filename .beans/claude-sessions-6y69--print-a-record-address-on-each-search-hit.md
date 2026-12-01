@@ -3,11 +3,13 @@
 title: Print a record address on each search hit
 status: draft
 type: feature
+priority: normal
 created_at: 2026-12-01T21:33:24Z
-updated_at: 2026-12-01T21:33:24Z
+updated_at: 2026-12-01T21:56:29Z
 parent: claude-sessions-nrli
 blocked_by:
     - claude-sessions-uegy
+    - claude-sessions-qgv7
 ---
 
 ## Review
