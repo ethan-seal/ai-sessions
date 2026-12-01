@@ -430,14 +430,24 @@ function extractSearchableText(
   return text.trim() ? { text, role } : null;
 }
 
-function matchRoleInRecord(
+/** A string of a record that search tests, and the role a match in it gives. */
+export interface SearchedString {
+  text: string;
+  role: SearchMatchRole;
+}
+
+/**
+ * The strings of a record that search tests, in the order it tests them, each
+ * with the role a match in it gives. Search matches a record exactly when it
+ * matches one of them, so the message index stores these and nothing else.
+ */
+export function* searchedStrings(
   record: JsonlRecord,
-  term: ParsedSearchTerm,
-): SearchMatchRole | null {
-  if (record.isMeta) return null;
+): Generator<SearchedString, void, void> {
+  if (record.isMeta) return;
 
   const msgContent = record.message?.content;
-  if (!msgContent) return null;
+  if (!msgContent) return;
 
   const baseRole =
     record.type === "user"
@@ -445,38 +455,49 @@ function matchRoleInRecord(
       : record.type === "assistant"
         ? "assistant"
         : null;
-  if (!baseRole) return null;
+  if (!baseRole) return;
 
   if (typeof msgContent === "string") {
-    return matchesTerm(msgContent, term) ? baseRole : null;
+    yield { text: msgContent, role: baseRole };
+    return;
   }
 
-  if (
-    msgContent.some(
-      (block) =>
-        block.type === "text" && block.text && matchesTerm(block.text, term),
-    )
-  ) {
-    return baseRole;
+  for (const block of msgContent) {
+    if (block.type === "text" && block.text) {
+      yield { text: block.text, role: baseRole };
+    }
   }
 
   for (const block of msgContent) {
     if (block.type === "tool_use") {
-      if (block.name && matchesTerm(block.name, term)) return "tool";
-      try {
-        if (matchesTerm(JSON.stringify(block.input), term)) return "tool";
-      } catch {}
+      if (block.name) yield { text: block.name, role: "tool" };
+      const input = stringifyForSearch(block.input);
+      if (input !== undefined) yield { text: input, role: "tool" };
     }
     if (block.type === "tool_result") {
-      if (
-        toolResultTexts(block.content).some(
-          (text) => text && matchesTerm(text, term),
-        )
-      )
-        return "tool";
+      for (const text of toolResultTexts(block.content)) {
+        if (text) yield { text, role: "tool" };
+      }
     }
   }
+}
 
+/** `JSON.stringify` of a tool input, or undefined when there is none to search (missing, or not serialisable). */
+function stringifyForSearch(input: unknown): string | undefined {
+  try {
+    return JSON.stringify(input);
+  } catch {
+    return undefined;
+  }
+}
+
+export function matchRoleInRecord(
+  record: JsonlRecord,
+  term: ParsedSearchTerm,
+): SearchMatchRole | null {
+  for (const searched of searchedStrings(record)) {
+    if (matchesTerm(searched.text, term)) return searched.role;
+  }
   return null;
 }
 

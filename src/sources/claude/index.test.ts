@@ -4,14 +4,24 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseTerm } from "../../domain/search";
+import {
+  matchesTerm,
+  type ParsedSearchTerm,
+  parseTerm,
+} from "../../domain/search";
 import { claudeHistory, type HistoryState } from "./generated-history";
-import { createClaudeSource, parseClaudeSession } from "./index";
+import {
+  createClaudeSource,
+  matchRoleInRecord,
+  parseClaudeSession,
+} from "./index";
 
 const FIXTURES = join(import.meta.dir, "fixtures");
 
@@ -282,3 +292,121 @@ test("a matching message beside a tool result without content stays searchable a
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+type TestRecord = Parameters<typeof matchRoleInRecord>[0];
+
+/** What `matchRoleInRecord` gave before `searchedStrings` was split out of it. */
+function oracleMatchRole(record: TestRecord, term: ParsedSearchTerm) {
+  if (record.isMeta) return null;
+
+  const msgContent = record.message?.content;
+  if (!msgContent) return null;
+
+  const baseRole =
+    record.type === "user"
+      ? "user"
+      : record.type === "assistant"
+        ? "assistant"
+        : null;
+  if (!baseRole) return null;
+
+  if (typeof msgContent === "string") {
+    return matchesTerm(msgContent, term) ? baseRole : null;
+  }
+
+  if (
+    msgContent.some(
+      (block) =>
+        block.type === "text" && block.text && matchesTerm(block.text, term),
+    )
+  ) {
+    return baseRole;
+  }
+
+  for (const block of msgContent) {
+    if (block.type === "tool_use") {
+      if (block.name && matchesTerm(block.name, term)) return "tool";
+      try {
+        if (matchesTerm(JSON.stringify(block.input), term)) return "tool";
+      } catch {}
+    }
+    if (block.type === "tool_result") {
+      const texts =
+        typeof block.content === "string"
+          ? [block.content]
+          : Array.isArray(block.content)
+            ? block.content.map((sub) => sub.text)
+            : [];
+      if (texts.some((text) => text && matchesTerm(text, term))) return "tool";
+    }
+  }
+
+  return null;
+}
+
+/** Terms that hit generated records in every string a record can hold, and some that hit none. */
+const ROLE_TERMS = [
+  "alpha",
+  "BRAVO charlie",
+  "src/shared",
+  "\\bfirst",
+  "line\\b",
+  "\\bsecond line\\b",
+  "nul",
+  "quoted",
+  "back\\slash",
+  "c.ts",
+  "bash",
+  "mcp__server",
+  "null",
+  "{}",
+  "count",
+  "list",
+  "e",
+  "no such text anywhere",
+];
+
+for (const seed of historySeeds()) {
+  test(`matchRoleInRecord gives the role it gave before searchedStrings (SEED=${seed})`, () => {
+    const history = claudeHistory(seed);
+    try {
+      let compared = 0;
+      for (const step of history.steps) {
+        const state = step();
+        const terms = [
+          ...ROLE_TERMS,
+          ...state.words.map((planted) => planted.word.toUpperCase()),
+          ...state.words.map((planted) => planted.word.slice(2, 9)),
+        ].map(parseTerm);
+        const records = readdirSync(history.projectsDir, {
+          recursive: true,
+          encoding: "utf8",
+        })
+          .filter((name) => name.endsWith(".jsonl"))
+          .flatMap((name) =>
+            readFileSync(join(history.projectsDir, name), "utf8")
+              .split("\n")
+              .filter(Boolean)
+              .map((line): TestRecord => JSON.parse(line)),
+          );
+        for (const record of records) {
+          for (const term of terms) {
+            compared++;
+            expect({
+              step: state.description,
+              term: term.raw,
+              role: matchRoleInRecord(record, term),
+            }).toEqual({
+              step: state.description,
+              term: term.raw,
+              role: oracleMatchRole(record, term),
+            });
+          }
+        }
+      }
+      expect(compared).toBeGreaterThan(0);
+    } finally {
+      history.dispose();
+    }
+  });
+}
