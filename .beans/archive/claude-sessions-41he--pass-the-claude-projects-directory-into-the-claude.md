@@ -1,10 +1,11 @@
 ---
 # claude-sessions-41he
 title: Pass the Claude projects directory into the Claude source
-status: todo
+status: completed
 type: task
+priority: normal
 created_at: 2026-11-22T21:11:55Z
-updated_at: 2026-11-22T21:11:55Z
+updated_at: 2026-12-01T19:22:49Z
 blocking:
     - claude-sessions-jkd0
 ---
