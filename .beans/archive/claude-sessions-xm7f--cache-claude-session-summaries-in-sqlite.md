@@ -1,11 +1,11 @@
 ---
 # claude-sessions-xm7f
 title: Cache Claude session summaries in SQLite
-status: todo
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-22T16:05:10Z
-updated_at: 2026-12-01T19:19:27Z
+updated_at: 2026-12-01T19:38:26Z
 blocked_by:
     - claude-sessions-jkd0
 ---
