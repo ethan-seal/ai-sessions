@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { from } from "functools";
+import { from, type Seq } from "functools";
 import type { ResumeTarget } from "../../domain/resume";
 import type {
   ParsedSearchTerm,
@@ -159,25 +159,37 @@ export async function searchClaudeSessions(
     .toArray();
 }
 
-/** The first matching record in a file, parsing only the files and lines that could match. */
-async function searchClaudeFile(
-  filePath: string,
+/** A record of a session file that search matches, and the role of its match. */
+interface Hit {
+  record: JsonlRecord;
+  matchRole: SearchMatchRole;
+}
+
+/**
+ * The first matching record among `lines`, parsing only the lines that could
+ * match. The prefilter reads a line's JSON, so it rejects a term written
+ * escaped (`a\/b`) that the decoded text would accept: it stays in this pick.
+ */
+function firstMatch(
+  lines: Seq<string>,
   term: ParsedSearchTerm,
   mayMatch: TextPrefilter,
-  store: SummaryStore,
-): Promise<SearchResult | null> {
-  const bytes = await readFileBytes(filePath);
-  // Latin1 keeps ASCII bytes as they are, so a whole file is checked without decoding UTF-8.
-  if (!bytes || !mayMatch(bytes.toString("latin1"))) return null;
-
-  const hit = await bufferLines(bytes)
+): Promise<Hit | undefined> {
+  return lines
     .filter(mayMatch)
     .map((line) => parseJsonLine(line, asClaudeRecord))
     .filter((record): record is JsonlRecord => record !== null)
     .map((record) => ({ record, matchRole: matchRoleInRecord(record, term) }))
-    .find((candidate) => candidate.matchRole !== null);
-  if (!hit?.matchRole) return null;
+    .filter((candidate): candidate is Hit => candidate.matchRole !== null)
+    .find(() => true);
+}
 
+/** The result for a file's hit: the session's summary with the hit's preview, or null when the file has no session. */
+async function searchResult(
+  filePath: string,
+  hit: Hit,
+  store: SummaryStore,
+): Promise<SearchResult | null> {
   // Only files with a match pay for the full parse that builds the summary.
   const parse = withProjectDir(await store.summary(filePath));
   if (parse.kind !== "session") return null;
@@ -191,6 +203,21 @@ async function searchClaudeFile(
     preview: matchedText,
     matchedText,
   };
+}
+
+/** The first matching record in a file, parsing only the files and lines that could match. */
+async function searchClaudeFile(
+  filePath: string,
+  term: ParsedSearchTerm,
+  mayMatch: TextPrefilter,
+  store: SummaryStore,
+): Promise<SearchResult | null> {
+  const bytes = await readFileBytes(filePath);
+  // Latin1 keeps ASCII bytes as they are, so a whole file is checked without decoding UTF-8.
+  if (!bytes || !mayMatch(bytes.toString("latin1"))) return null;
+
+  const hit = await firstMatch(bufferLines(bytes), term, mayMatch);
+  return hit ? searchResult(filePath, hit, store) : null;
 }
 
 export async function loadClaudeTranscript(
