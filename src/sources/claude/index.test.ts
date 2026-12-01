@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseClaudeSession } from "./index";
+import { createClaudeSource, parseClaudeSession } from "./index";
 
 const FIXTURES = join(import.meta.dir, "fixtures");
 
@@ -28,4 +30,22 @@ test("does not flag names that only resemble eval commands", async () => {
   expect((await parseFixture("headless-lookalike-names")).skillEval).toBe(
     false,
   );
+});
+
+test("discovers sessions only from the projects directory the source was built for", async () => {
+  const projectsDir = mkdtempSync(join(tmpdir(), "claude-projects-"));
+  try {
+    const projectDir = join(projectsDir, "-tmp-fixture-project");
+    mkdirSync(projectDir);
+    copyFileSync(
+      join(FIXTURES, "interactive-eval.jsonl"),
+      join(projectDir, "interactive-eval.jsonl"),
+    );
+    const sessions = await createClaudeSource(projectsDir).discoverSessions();
+    expect(sessions.map((session) => session.id)).toEqual([
+      "33333333-3333-4333-8333-333333333333",
+    ]);
+  } finally {
+    rmSync(projectsDir, { recursive: true, force: true });
+  }
 });

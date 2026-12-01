@@ -32,21 +32,25 @@ import type { SessionSource } from "../session-source";
 const CLAUDE_DIR = join(HOME, ".claude", "projects");
 const SKILL_EVAL_COMMAND = /-skill-[0-9a-f]{8}$/;
 
-export const claudeSource: SessionSource = {
-  source: "claude",
-  async discoverSessions() {
-    return discoverClaudeSessions();
-  },
-  async search(term) {
-    return searchClaudeSessions(term);
-  },
-  async loadTranscript(session) {
-    return loadClaudeTranscript(session);
-  },
-  async getResumeTarget(session) {
-    return getClaudeResumeTarget(session);
-  },
-};
+export function createClaudeSource(projectsDir: string): SessionSource {
+  return {
+    source: "claude",
+    async discoverSessions() {
+      return discoverClaudeSessions(projectsDir);
+    },
+    async search(term) {
+      return searchClaudeSessions(projectsDir, term);
+    },
+    async loadTranscript(session) {
+      return loadClaudeTranscript(session);
+    },
+    async getResumeTarget(session) {
+      return getClaudeResumeTarget(session);
+    },
+  };
+}
+
+export const claudeSource: SessionSource = createClaudeSource(CLAUDE_DIR);
 
 interface TextBlock {
   type: "text";
@@ -80,9 +84,11 @@ interface JsonlRecord {
   };
 }
 
-export async function getClaudeJsonlPaths(): Promise<string[]> {
-  return from(await safeReaddir(CLAUDE_DIR))
-    .map((dir) => join(CLAUDE_DIR, dir))
+export async function getClaudeJsonlPaths(
+  projectsDir: string,
+): Promise<string[]> {
+  return from(await safeReaddir(projectsDir))
+    .map((dir) => join(projectsDir, dir))
     .filter(isDirectory)
     .flatMap(async (dirPath) =>
       (await safeReaddir(dirPath))
@@ -92,18 +98,21 @@ export async function getClaudeJsonlPaths(): Promise<string[]> {
     .toArray();
 }
 
-export async function discoverClaudeSessions(): Promise<SessionSummary[]> {
-  return from(await getClaudeJsonlPaths())
+export async function discoverClaudeSessions(
+  projectsDir: string,
+): Promise<SessionSummary[]> {
+  return from(await getClaudeJsonlPaths(projectsDir))
     .mapConcurrent(parseClaudeSession, { limit: FILE_READ_CONCURRENCY })
     .filter((session): session is SessionSummary => session !== null)
     .toArray();
 }
 
 export async function searchClaudeSessions(
+  projectsDir: string,
   term: ParsedSearchTerm,
 ): Promise<SearchResult[]> {
   const mayMatch = buildPrefilter(term);
-  return from(await getClaudeJsonlPaths())
+  return from(await getClaudeJsonlPaths(projectsDir))
     .mapConcurrent((filePath) => searchClaudeFile(filePath, term, mayMatch), {
       limit: FILE_READ_CONCURRENCY,
     })
