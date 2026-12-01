@@ -1,6 +1,6 @@
 # AI Sessions - Claude Code Skill
 
-This skill enables Claude Code to search and reference your past AI coding sessions across Claude Code, OpenCode, and Codex.
+This skill enables Claude Code to search and reference your past AI coding sessions across Claude Code, OpenCode, Codex, and oh-my-pi.
 
 ## Installation
 
@@ -84,10 +84,11 @@ Claude: [Runs: ai-sessions search "git rebase"]
 ## Requirements
 
 - `ai-sessions` must be installed and available in PATH
-- Claude Code, OpenCode, or Codex sessions must exist in:
+- Claude Code, OpenCode, Codex, or oh-my-pi sessions must exist in:
   - `~/.claude/projects/` (Claude Code)
   - `~/.local/share/opencode/opencode.db` (OpenCode)
   - `~/.codex/sessions/` and `~/.codex/state_5.sqlite` (Codex)
+  - `~/.omp/agent/sessions/` (oh-my-pi)
 
 ## Skill Files
 

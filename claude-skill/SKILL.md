@@ -3,12 +3,12 @@ name: ai-sessions
 description: >
   Use when the user asks to search past sessions, find previous conversations,
   look up how something was done before, or reference earlier AI interactions.
-  Searches across Claude Code, OpenCode, and Codex session history with full-text search.
+  Searches across Claude Code, OpenCode, Codex, and oh-my-pi session history with full-text search.
 ---
 
 # AI Sessions Search
 
-Search and browse your Claude Code, OpenCode, and Codex session history.
+Search and browse your Claude Code, OpenCode, Codex, and oh-my-pi session history.
 
 ## When to Use This Skill
 
@@ -116,7 +116,7 @@ ai-sessions resume <session-id>
 
 Automatically:
 - Changes to the original working directory
-- Launches `claude --resume`, `opencode --session`, or `codex resume` as appropriate
+- Launches `claude --resume`, `opencode --session`, `codex resume`, or `omp --resume` as appropriate
 - Continues the conversation where it left off
 
 ## Common Workflows
@@ -183,7 +183,7 @@ ai-sessions search "Edit tool"
 
 Search performs case-insensitive matching across:
 - **User messages** - What you asked
-- **Assistant responses** - What Claude/OpenCode/Codex wrote
+- **Assistant responses** - What Claude/OpenCode/Codex/omp wrote
 - **Tool use inputs** - File paths, commands, code in tool parameters
 - **Tool results** - Output from tools
 
@@ -233,10 +233,11 @@ You: I found 3 sessions about authentication:
 - **Claude Code**: `~/.claude/projects/` (JSONL files)
 - **OpenCode**: `~/.local/share/opencode/opencode.db` (SQLite)
 - **Codex**: `~/.codex/sessions/` and `~/.codex/state_5.sqlite` (rollout JSONL files and thread index)
+- **oh-my-pi**: `$PI_CODING_AGENT_DIR/sessions`, `~/.omp/agent/sessions/` by default (top-level session JSONL files; subagent runs are not listed)
 
 ## Limitations
 
 - Only searches non-archived sessions
 - Requires `ai-sessions` to be installed and in PATH
-- Session must have been created by Claude Code, OpenCode, or Codex
+- Session must have been created by Claude Code, OpenCode, Codex, or oh-my-pi
 - Cannot search sessions that have been manually deleted

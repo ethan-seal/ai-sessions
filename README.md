@@ -1,6 +1,6 @@
 # ai-sessions
 
-A command-line tool for browsing, searching, and managing your [Claude Code](https://github.com/anthropics/claude-code), [OpenCode](https://github.com/opencode-ai/opencode), and OpenAI Codex session history.
+A command-line tool for browsing, searching, and managing your [Claude Code](https://github.com/anthropics/claude-code), [OpenCode](https://github.com/opencode-ai/opencode), OpenAI Codex, and [oh-my-pi](https://github.com/can1357/oh-my-pi) session history.
 
 ## Features
 
@@ -8,7 +8,7 @@ A command-line tool for browsing, searching, and managing your [Claude Code](htt
 - **Full-text search** across all messages (user, assistant, and tool interactions)
 - **View complete conversations** with formatted output and pager support
 - **Resume sessions** directly from the CLI
-- **Unified interface** for Claude Code, OpenCode, and Codex sessions
+- **Unified interface** for Claude Code, OpenCode, Codex, and oh-my-pi sessions
 - **Claude Code skill** for searching sessions within Claude conversations
 
 ## Claude Code Skill
@@ -133,7 +133,7 @@ The viewer displays:
 ai-sessions resume a1b2c3d4
 ```
 
-Automatically detects whether to launch `claude --resume`, `opencode --session`, or `codex resume`.
+Automatically detects whether to launch `claude --resume`, `opencode --session`, `codex resume`, or `omp --resume`.
 
 ## How It Works
 
@@ -153,6 +153,11 @@ Automatically detects whether to launch `claude --resume`, `opencode --session`,
 - Rollout JSONL files are used for full search and transcript display
 - Internal metadata, developer/system instructions, and reasoning records are hidden from normal `show` output
 
+**oh-my-pi (omp)** stores each session as `~/.omp/agent/sessions/<project>/<timestamp>_<id>.jsonl` (`$PI_CODING_AGENT_DIR` moves the `agent` directory):
+- Only the top-level session files are listed; subagent runs in the nested `<timestamp>_<id>/` directories are not
+- Thinking, system reminders and extension messages are hidden from `show` output
+- Resume runs `omp --resume <session file>` in the session's directory
+
 ### Project Path Detection
 
 For Claude sessions, the project directory is determined by:
@@ -171,14 +176,14 @@ Search performs case-insensitive substring matching across:
 - **Tool use inputs** (JSON-stringified for deep search)
 - **Tool results** (both string and structured content)
 
-For Claude and Codex sessions, the tool parses JSONL in a single pass for performance. For OpenCode sessions, it uses SQL queries with the SQLite FTS (full-text search) pattern.
+For Claude, Codex, and omp sessions, the tool parses JSONL in a single pass for performance. For OpenCode sessions, it uses SQL queries with the SQLite FTS (full-text search) pattern.
 
 ## Command Reference
 
 ```
 ai-sessions [command]
 
-Searches and browses sessions from Claude Code, OpenCode, and OpenAI Codex.
+Searches and browses sessions from Claude Code, OpenCode, OpenAI Codex, and oh-my-pi.
 
 Commands:
   (none)              List all sessions grouped by project
@@ -197,6 +202,7 @@ Sources:
   Claude Code:  ~/.claude/projects/  (JSONL files)
   OpenCode:     ~/.local/share/opencode/opencode.db  (SQLite)
   Codex:        ~/.codex/sessions/ and ~/.codex/state_5.sqlite
+  oh-my-pi:     ~/.omp/agent/sessions/  (JSONL files)
 ```
 
 ## Configuration
@@ -205,13 +211,14 @@ The tool uses these default paths:
 - **Claude projects**: `~/.claude/projects/`
 - **OpenCode database**: `~/.local/share/opencode/opencode.db`
 - **Codex home**: `$CODEX_HOME` or `~/.codex/`
+- **omp sessions**: `$PI_CODING_AGENT_DIR/sessions` or `~/.omp/agent/sessions/`
 - **Claude session cache**: `$XDG_CACHE_HOME/ai-sessions/sessions.sqlite` (`~/.cache/ai-sessions/sessions.sqlite` by default). It saves what `list` shows for each Claude Code session so unchanged session files are not read again. Deleting the `ai-sessions` cache directory is safe; the next run rebuilds it, as slowly as a first run.
 - **Pager**: `$PAGER` environment variable (defaults to `less -R`)
 
 ## Requirements
 
 - [Bun](https://bun.sh/) runtime
-- Optional: `claude`, `opencode`, or `codex` CLI for resume functionality
+- Optional: `claude`, `opencode`, `codex`, or `omp` CLI for resume functionality
 
 ## Development
 

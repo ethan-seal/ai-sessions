@@ -115,6 +115,7 @@ export function truncate(s: string, max: number): string {
 function sourceTag(source: Source): string {
   if (source === "claude") return "[claude]";
   if (source === "opencode") return "[opencode]";
+  if (source === "omp") return "[omp]";
   return "[codex]";
 }
 

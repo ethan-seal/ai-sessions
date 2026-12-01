@@ -3,7 +3,7 @@ export const BIN_NAME = "ai-sessions";
 export function helpText(): string {
   return `Usage: ${BIN_NAME} [command]
 
-Searches and browses sessions from Claude Code, OpenCode, and OpenAI Codex.
+Searches and browses sessions from Claude Code, OpenCode, OpenAI Codex, and oh-my-pi.
 
 Commands:
   --version           Show CLI version and git SHA
@@ -24,5 +24,6 @@ Commands:
 Sources:
   Claude Code:  ~/.claude/projects/  (JSONL files)
   OpenCode:     ~/.local/share/opencode/opencode.db  (SQLite)
-  Codex:        ~/.codex/sessions/ and ~/.codex/state_5.sqlite`;
+  Codex:        ~/.codex/sessions/ and ~/.codex/state_5.sqlite
+  oh-my-pi:     ~/.omp/agent/sessions/  (JSONL files)`;
 }
