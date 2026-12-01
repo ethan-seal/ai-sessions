@@ -1,11 +1,11 @@
 ---
 # claude-sessions-jkd0
 title: Make the Claude source testable against generated session trees
-status: todo
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-22T16:36:50Z
-updated_at: 2026-11-22T22:34:32Z
+updated_at: 2026-12-01T19:31:41Z
 ---
 
 ## Review
