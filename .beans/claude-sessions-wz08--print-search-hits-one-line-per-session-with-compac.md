@@ -20,30 +20,32 @@ blocked_by:
 
 **Decision: `search --compact` prints one line per session, with its hit count, date span and folders, and no preview.**
 
-- A compact listing: an agent scanning 40 sessions for a term reads about 100 bytes each, then fetches one by its address.
-- Each line: date span, `<id>#<record>` of the best hit, source, hit count, folders.
-- Works for every source; the hit count appears where the source counts (Claude), and is left off for omp, Codex and OpenCode.
+- A compact listing: an agent scanning 40 sessions for a term reads about 100 bytes each, then passes the `<id>#<record>` from that line to `show`.
 
 | Situation | What you'll see |
 |---|---|
-| `search <term> --compact` | The `Found N sessions` line, then per session `2026-11-01 → 2026-11-14  <id>#4182913  [claude]  14 hits  ~, ~/Programming/mechanic`; no preview lines or blank lines. |
+| `search <term> --compact` | The `Found N sessions` header as today, then per session `2026-11-01 → 2026-11-14  <id>#4182913  [claude]  14 hits  ~, ~/Programming/mechanic`, a one-day session showing one date; no preview lines and no blank lines between sessions. |
 | A session from omp, Codex or OpenCode | The same line without the hit count. |
 | `--compact` with `--limit`, `--max-bytes`, `--cwd`, `--days`, `--sort` | Those apply as without `--compact`. |
 | `--compact` with `--snippet` | `Error: --compact prints no previews; drop --snippet.`, exit 1 |
 
 **Breaks or can't be undone:** nothing; without the flag output is unchanged.
 
-**Not in this bean:** the hit counts, spans and folders themselves (Group search hits per session and rank sessions by hits; Long sessions get their first folder and start date); a compact `list`; JSON output (Print list, search and show as JSON or JSONL).
+**Not in this bean:** the hit counts, spans and folders themselves (claude-sessions-lbln, claude-sessions-ui54); a compact `list`; JSON output (claude-sessions-vcxu).
 
-**My choices, unconfirmed:** the column order; two spaces between columns; `hits` and `hit` wording as in the grouping bean; `--compact` with `--snippet` an error.
+**My choices, unconfirmed:** the column order; two spaces between columns; dates without times; `hits` and `hit` wording as in the grouping bean; `--compact` with `--snippet` an error.
 
-**Background**: Written against the tree after the blockers. `renderSearchResults` prints, per session, a header line with date, id, source and folder, a preview line and a blank line [E1]. The grouping bean gives each result a hit count and the matches' times, the folders bean a session's folders and date span, the address bean the record address, and the budgets bean a byte budget in that renderer.
+**Background**: Written against the tree after the blockers. `renderSearchResults` prints a three-line block per session [E1]. `parseSearchArgs` adds every argument it does not recognise, `--` flags included, to the search term [E2], and `renderSearchResults` takes no options today [E1].
 
 ## The edit
 
-### Commit 1: `--compact`
+### Commit 1: Extract search result field formatters
 
-`--compact` is a search option. With it `renderSearchResults` prints, in place of a block per session, the one line of the table, built from the fields the blockers add, and the byte budget and trailing `... and N more` line apply to those lines. `help.ts`, `./README.md` and `claude-skill/SKILL.md` list the flag.
+Behaviour-preserving. The block loop of `renderSearchResults` builds the date span, `<id>#<record>`, the hit count and the folders inline; each moves into its own helper in `human.ts` (`formatSpan(result, withTime)`, `formatAddress`, `formatHitCount`, empty when `hitCount` is absent, and `formatFolders`). The block calls them and prints the same bytes.
+
+### Commit 2: `--compact`
+
+`parseSearchArgs` gets a `--compact` branch before the fallback that joins words into the term, and its usage string lists the flag; `SearchOpts` carries it to `renderSearchResults`. With it the renderer prints, in place of a block per session, the table's line built from the commit 1 helpers (date only), and the byte budget and trailing `... and N more` line apply to those lines. `help.ts`, `./README.md` and `claude-skill/SKILL.md` list the flag.
 
 ## Verify
 
@@ -54,18 +56,14 @@ blocked_by:
 | `bun test src/output src/cli` | exit 0 |
 | `bun run check` | exit 0 |
 
-- [ ] (commit 1) Renderer over fixed results: a Claude session with count, span and two folders; one-day session; a session without a count: lines as in the table, no blank lines.
-- [ ] (commit 1) Every line is a single line, and a result's id, record and folders appear on it.
-- [ ] (commit 1) `args.test.ts`: `--compact` with `--snippet` raises the error; with the other options it parses.
+- [ ] (commit 1) The existing search renderer tests pass unchanged.
+- [ ] (commit 2) Renderer over fixed results: a Claude session with count, span and two folders; a one-day session; a session without a count: lines as in the table, each a single line holding `id#record` and folders, no blank lines between sessions.
+- [ ] (commit 2) `args.test.ts`: `search foo --compact` sets the option and searches `foo`; `--compact` with `--snippet` raises the error; with the other options it parses.
 
 ### Manual
 
-- `search <common term> --compact | wc -c` against the same without it, over real history; the id on a line, passed to `show`, finds the session.
+- `search <common term> --compact | wc -c` against the same without it, over real history; the `id#record` on a line, passed to `show`, finds the session.
 - Negative: print the preview locally; the no-preview test fails. Restore it.
-
-## Do not
-
-- Do not compute hit counts here: read them from the result, so a source without counts shows none.
 
 ---
 
@@ -73,4 +71,6 @@ blocked_by:
 
 ### Code
 
-**E1.** `src/output/human.ts` `renderSearchResults` pushes, for each result, a line with date, id, source tag and `projectDir`, a line with `[role] "preview"`, and an empty string.
+**E1.** `src/output/human.ts` `renderSearchResults(term, results)` takes no options and pushes, for each result, a line with date, id, source tag and `projectDir`, a line with `[role] "preview"`, and an empty string.
+
+**E2.** `src/cli/args.ts` `parseSearchArgs` appends any argument it does not recognise to the search term, including ones starting with `--`.
