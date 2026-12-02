@@ -1,10 +1,17 @@
 import { expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type FileSummary,
   openSummaryStore,
+  parseSessionFile,
   type SessionFacts,
   summarizeListed,
   withProjectDir,
@@ -228,5 +235,57 @@ test(
     expect(await summarizeListed(store, missing, [], projectDirOf)).toEqual([]);
     await store.summary(path);
     expect(parser.calls).toEqual([path]);
+  }),
+);
+
+/** The records as they are, summarized as a session once there are any. */
+const summarizeRecords = (path: string, records: readonly unknown[]) =>
+  records.length === 0 ? null : factsFor(path);
+const asRecord = (value: unknown) => value;
+
+test(
+  "parseSessionFile gives unreadable for a missing file",
+  withScratch(async ({ path }) => {
+    expect(
+      await parseSessionFile(`${path}.missing`, asRecord, summarizeRecords),
+    ).toEqual({ kind: "unreadable" });
+  }),
+);
+
+test.skipIf(process.getuid?.() === 0)(
+  "parseSessionFile gives unreadable for a file that cannot be read",
+  withScratch(async ({ path }) => {
+    chmodSync(path, 0o000);
+    expect(await parseSessionFile(path, asRecord, summarizeRecords)).toEqual({
+      kind: "unreadable",
+    });
+  }),
+);
+
+test(
+  "parseSessionFile gives no-session for an empty file or when summarize gives null",
+  withScratch(async ({ path }) => {
+    writeFileSync(path, "");
+    expect(await parseSessionFile(path, asRecord, summarizeRecords)).toEqual(
+      NO_SESSION,
+    );
+    writeFileSync(path, '{"a":1}\n');
+    expect(await parseSessionFile(path, asRecord, () => null)).toEqual(
+      NO_SESSION,
+    );
+  }),
+);
+
+test(
+  "parseSessionFile gives the session summarize gives, from the records of the file",
+  withScratch(async ({ path }) => {
+    writeFileSync(path, '{"a":1}\nnot json\n{"a":2}\n');
+    let seen: readonly unknown[] = [];
+    const result = await parseSessionFile(path, asRecord, (p, records) => {
+      seen = records;
+      return factsFor(p);
+    });
+    expect(result).toEqual({ kind: "session", session: factsFor(path) });
+    expect(seen).toEqual([{ a: 1 }, { a: 2 }]);
   }),
 );

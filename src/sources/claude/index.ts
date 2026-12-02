@@ -24,6 +24,7 @@ import {
 import {
   type FileSummary,
   openSummaryStore,
+  parseSessionFile,
   type SessionParse,
   type SummaryStore,
   summarizeListed,
@@ -38,7 +39,6 @@ import {
 import {
   bufferLines,
   parseJsonLine,
-  parseJsonlBytes,
   readFileBytes,
   readJsonlObjects,
   readLinesAt,
@@ -312,23 +312,15 @@ export function getClaudeResumeTarget(session: SessionSummary): ResumeTarget {
 
 /**
  * The version of what `parseClaudeFile` gives. Bump it whenever that changes
- * (`parseClaudeRecords`, `readJsonlObjects`, `parseJsonLine`, anything they
+ * (`parseClaudeRecords`, `parseSessionFile`, `parseJsonLine`, anything they
  * call): rows written under another version are parsed again, and rows
  * written under this one are served as they are.
  */
 const SUMMARY_VERSION = 1;
 
 /** What parsing a session file gives. Nothing but the file's bytes and path may reach it: the store keeps it. */
-async function parseClaudeFile(filePath: string): Promise<FileSummary> {
-  const bytes = await readFileBytes(filePath);
-  if (!bytes) return { kind: "unreadable" };
-
-  const session = parseClaudeRecords(
-    filePath,
-    parseJsonlBytes(bytes, asClaudeRecord),
-  );
-  if (!session) return { kind: "no-session" };
-  return { kind: "session", session };
+function parseClaudeFile(filePath: string): Promise<FileSummary> {
+  return parseSessionFile(filePath, asClaudeRecord, parseClaudeRecords);
 }
 
 export async function parseClaudeSession(

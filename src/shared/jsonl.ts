@@ -84,7 +84,7 @@ export function parseJsonLine<T>(
   }
 }
 
-/** Every parseable record in a file. Reads and splits in one pass, which beats a lazy pipeline when all lines are needed. */
+/** Every parseable record in a file; `[]` for an unreadable file, like an empty one. Reads and splits in one pass, which beats a lazy pipeline when all lines are needed. */
 export async function readJsonlObjects<T>(
   filePath: string,
   parse: (value: unknown) => T | null,

@@ -2,6 +2,7 @@ import type { Database, Statement } from "bun:sqlite";
 import { from } from "functools";
 import type { SessionSummary } from "../../domain/session";
 import { FILE_READ_CONCURRENCY, isListable } from "../fs";
+import { parseJsonlBytes, readFileBytes } from "../jsonl";
 import { openDatabase, type Stamp, stampOf } from "./cache-db";
 
 /**
@@ -92,6 +93,24 @@ export async function summarizeListed(
     .map((summary) => withProjectDir(summary, projectDirOf))
     .flatMap((parse) => (parse.kind === "session" ? [parse.session] : []))
     .toArray();
+}
+
+/**
+ * Reads the session file at `path` into the summary the store keeps: its
+ * records through `asRecord`, then `summarize`. Nothing but the file's bytes
+ * and path may reach `summarize`: the store keeps what it gives.
+ */
+export async function parseSessionFile<R>(
+  path: string,
+  asRecord: (value: unknown) => R | null,
+  summarize: (path: string, records: readonly R[]) => SessionFacts | null,
+): Promise<FileSummary> {
+  const bytes = await readFileBytes(path);
+  if (!bytes) return { kind: "unreadable" };
+
+  const session = summarize(path, parseJsonlBytes(bytes, asRecord));
+  if (!session) return { kind: "no-session" };
+  return { kind: "session", session };
 }
 
 interface Row {
