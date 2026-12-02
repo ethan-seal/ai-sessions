@@ -1,14 +1,11 @@
 import { basename, dirname, join } from "node:path";
-import { from } from "functools";
+import { from, type Seq } from "functools";
 import type { ResumeTarget } from "../../domain/resume";
 import type { ParsedSearchTerm, SearchResult } from "../../domain/search";
-import {
-  buildPrefilter,
-  matchesTerm,
-  type TextPrefilter,
-} from "../../domain/search";
+import { matchesTerm, type TextPrefilter } from "../../domain/search";
 import type { SessionSummary } from "../../domain/session";
 import type { Transcript, TranscriptEntry } from "../../domain/transcript";
+import { searchFileTree } from "../../shared/cache/search-file-tree";
 import {
   type FileSummary,
   openSummaryStore,
@@ -18,17 +15,8 @@ import {
   summarizeListed,
   withProjectDir,
 } from "../../shared/cache/summary-store";
-import {
-  FILE_READ_CONCURRENCY,
-  isDirectory,
-  safeReaddir,
-} from "../../shared/fs";
-import {
-  bufferLines,
-  parseJsonLine,
-  readFileBytes,
-  readJsonlObjects,
-} from "../../shared/jsonl";
+import { isDirectory, safeReaddir } from "../../shared/fs";
+import { parseJsonLine, readJsonlObjects } from "../../shared/jsonl";
 import { isMetaOrCommand, singleLine } from "../../shared/messages";
 import { HOME, sourceCacheFile, tildify, untildify } from "../../shared/paths";
 import { readForeignDatabase } from "../../shared/sqlite";
@@ -129,43 +117,29 @@ export async function searchCodexSessions(
     ),
   );
 
-  const mayMatch = buildPrefilter(term);
-  return from(await getCodexRolloutPaths(sessionsDir))
-    .mapConcurrent(
-      async (filePath): Promise<SearchResult | null> => {
-        const hit = await findCodexMatch(filePath, term, mayMatch);
-        if (!hit) return null;
-
-        const session =
-          sessions.get(filePath) ??
-          (await readCodexSession(summaries(), filePath));
-        if (!session) return null;
-
-        const matchedText = singleLine(hit.text);
-        return {
-          session,
-          matchRole: hit.role,
-          preview: matchedText,
-          matchedText,
-        };
-      },
-      { limit: FILE_READ_CONCURRENCY },
-    )
-    .filter((result): result is SearchResult => result !== null)
-    .toArray();
+  return searchFileTree(
+    sessionsDir,
+    await getCodexRolloutPaths(sessionsDir),
+    term,
+    null,
+    0,
+    firstCodexHit,
+    (filePath, hit) => codexSearchResult(filePath, hit, sessions, summaries),
+  );
 }
 
-/** The first record of a rollout file that matches, parsing only files and lines that could. */
-async function findCodexMatch(
-  filePath: string,
+/**
+ * The first entry among `lines` that matches `term`, parsing only the lines
+ * that could match. The prefilter reads a line's JSON, so it rejects a term
+ * written escaped (`a\/b`) that the decoded text would accept: it stays in
+ * this pick.
+ */
+function firstCodexHit(
+  lines: Seq<string>,
   term: ParsedSearchTerm,
   mayMatch: TextPrefilter,
 ): Promise<CodexTranscriptEntry | undefined> {
-  const bytes = await readFileBytes(filePath);
-  // Latin1 keeps ASCII bytes as they are, so a whole file is checked without decoding UTF-8.
-  if (!bytes || !mayMatch(bytes.toString("latin1"))) return undefined;
-
-  return bufferLines(bytes)
+  return lines
     .filter(mayMatch)
     .map((line) => parseJsonLine(line, asCodexRecord))
     .filter((record): record is CodexRecord => record !== null)
@@ -174,6 +148,26 @@ async function findCodexMatch(
       (entry): entry is CodexTranscriptEntry =>
         entry !== null && matchesTerm(entry.text, term),
     );
+}
+
+/** The result for a file's hit: the listed session, else the file's own, with the hit's preview; null when the file has no session. */
+async function codexSearchResult(
+  filePath: string,
+  hit: CodexTranscriptEntry,
+  listed: ReadonlyMap<string, SessionSummary>,
+  summaries: () => SummaryStore,
+): Promise<SearchResult | null> {
+  const session =
+    listed.get(filePath) ?? (await readCodexSession(summaries(), filePath));
+  if (!session) return null;
+
+  const matchedText = singleLine(hit.text);
+  return {
+    session,
+    matchRole: hit.role,
+    preview: matchedText,
+    matchedText,
+  };
 }
 
 export async function loadCodexTranscript(
