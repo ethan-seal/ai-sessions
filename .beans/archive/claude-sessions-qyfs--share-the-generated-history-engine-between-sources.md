@@ -1,13 +1,13 @@
 ---
 # claude-sessions-qyfs
 title: Share the generated-history engine between sources
-status: todo
+status: completed
 type: task
 priority: normal
 tags:
     - refactor
 created_at: 2026-12-01T21:18:32Z
-updated_at: 2026-12-02T20:51:05Z
+updated_at: 2026-12-02T21:03:01Z
 parent: claude-sessions-rcbm
 ---
 
