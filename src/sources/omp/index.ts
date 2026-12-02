@@ -186,15 +186,15 @@ function ompFirstUserMessage(records: readonly OmpRecord[]): string {
   return "";
 }
 
-/** The session when one of its entries matches `term`, with that entry as the preview. */
+/** The session when one of its strings matches `term`, with that string as the preview. */
 function searchOmpRecords(
   filePath: string,
   records: readonly OmpRecord[],
   term: ParsedSearchTerm,
 ): SearchResult | null {
   const hit = records
-    .flatMap(ompEntries)
-    .find((entry) => matchesTerm(entry.text, term));
+    .flatMap(ompSearchedStrings)
+    .find((searched) => matchesTerm(searched.text, term));
   const facts = summarizeOmpSession(filePath, records);
   if (!hit || !facts) return null;
   const session = withOmpProjectDir(facts);
@@ -202,10 +202,37 @@ function searchOmpRecords(
   const matchedText = singleLine(hit.text);
   return {
     session,
-    matchRole: searchRole(hit),
+    matchRole: hit.role,
     preview: matchedText,
     matchedText,
   };
+}
+
+/** A string of a record that search tests, and the role a match in it gives. */
+interface SearchedString {
+  text: string;
+  role: SearchMatchRole;
+}
+
+/**
+ * The strings of a record that search tests, each with the role a match in it
+ * gives: the texts `ompEntries` shows, except that a tool call's arguments are
+ * compact JSON, as written in the session file, not the indented text `show`
+ * prints. A tool call without arguments has no string.
+ */
+function ompSearchedStrings(record: OmpRecord): SearchedString[] {
+  return transcriptEntries(record, compactArguments).map((entry) => ({
+    text: entry.text,
+    role: searchRole(entry),
+  }));
+}
+
+function compactArguments(args: unknown): string | undefined {
+  return args === undefined ? undefined : JSON.stringify(args);
+}
+
+function indentedArguments(args: unknown): string {
+  return JSON.stringify(args ?? {}, null, 2);
 }
 
 function searchRole(entry: TranscriptEntry): SearchMatchRole {
@@ -216,6 +243,14 @@ function searchRole(entry: TranscriptEntry): SearchMatchRole {
 
 /** What a record shows in a transcript: conversation text, tool calls and results. Thinking, reminders and extension records show nothing. */
 function ompEntries(record: OmpRecord): TranscriptEntry[] {
+  return transcriptEntries(record, indentedArguments);
+}
+
+/** The entries of a record, a tool call's text being what `argumentsText` gives for its arguments, or no entry when it gives none. */
+function transcriptEntries(
+  record: OmpRecord,
+  argumentsText: (args: unknown) => string | undefined,
+): TranscriptEntry[] {
   if (record.type !== "message") return [];
   const message = asObject(record.raw.message);
   if (!message) return [];
@@ -231,11 +266,13 @@ function ompEntries(record: OmpRecord): TranscriptEntry[] {
             return textEntries("assistant", at, [block]);
           }
           if (block.type !== "toolCall") return [];
+          const text = argumentsText(block.arguments);
+          if (text === undefined) return [];
           return [
             {
               timestamp: at,
               role: "tool_call",
-              text: JSON.stringify(block.arguments ?? {}, null, 2),
+              text,
               toolName: stringValue(block.name) || "unknown_tool",
             },
           ];

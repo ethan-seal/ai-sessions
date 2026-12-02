@@ -310,6 +310,40 @@ test("search finds user, assistant, tool call and tool result text, but not hidd
   expect((await find("What does the tree"))[0]?.matchRole).toBe("user");
 });
 
+test("search finds a tool call by its compact arguments, not by their indentation", async () => {
+  writeSession();
+  const source = createOmpSource(sessionsDir, cacheFile);
+  const find = (word: string) => source.search(parseTerm(word));
+
+  const [compact] = await find('"path":"tree.ts"');
+  expect(compact?.matchRole).toBe("tool");
+  expect(compact?.preview).toBe('{"path":"tree.ts"}');
+  expect(await find('"path": "tree.ts"')).toEqual([]);
+});
+
+test("a tool call without arguments has no searched string", async () => {
+  const projectDir = join(sessionsDir, "-work-proj");
+  mkdirSync(projectDir, { recursive: true });
+  writeFileSync(
+    join(projectDir, SESSION_FILE),
+    jsonl([
+      sessionRecords[1],
+      message("2026-11-22T21:04:43.000Z", {
+        role: "user",
+        content: text("Run it."),
+      }),
+      message("2026-11-22T21:04:50.000Z", {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "t1", name: "noargs" }],
+      }),
+    ]),
+  );
+  const source = createOmpSource(sessionsDir, cacheFile);
+
+  expect(await source.search(parseTerm("{}"))).toEqual([]);
+  expect(await source.search(parseTerm("Run it"))).toHaveLength(1);
+});
+
 test("resume opens the session file with omp in the session's directory", async () => {
   writeSession();
   const source = createOmpSource(sessionsDir, cacheFile);
