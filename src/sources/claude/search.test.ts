@@ -241,6 +241,35 @@ test(
 );
 
 test(
+  "a file appended while the search's own refresh reads it gives the scan's result",
+  withScratch(async (scratch) => {
+    const { projectsDir, pathOf } = writeProject(scratch, {
+      s1: userRecord("s1", "zebra"),
+      s2: userRecord("s2", "other"),
+    });
+    // The refresh reads a file's bytes, then asks for the text of each line: the file grows in between.
+    let appended = false;
+    const index = openMessageIndex(
+      join(scratch, "sessions.sqlite"),
+      MESSAGE_INDEX_VERSION,
+      (line) => {
+        if (!appended) {
+          appended = true;
+          appendFileSync(pathOf("s1"), userRecord("s1", "yak"));
+        }
+        return searchedText(line);
+      },
+    );
+    if (!index) throw new Error("index did not open");
+
+    expect(ids(await viaIndex(projectsDir, "yak", index))).toEqual(["s1"]);
+    expect(appended).toBe(true);
+    expect(ids(await viaIndex(projectsDir, "zebra", index))).toEqual(["s1"]);
+    expect(ids(await viaIndex(projectsDir, "other", index))).toEqual(["s2"]);
+  }),
+);
+
+test(
   "a file rewritten after the refresh gives the scan's result",
   withScratch(async (scratch) => {
     const { projectsDir, pathOf } = writeProject(scratch, {
