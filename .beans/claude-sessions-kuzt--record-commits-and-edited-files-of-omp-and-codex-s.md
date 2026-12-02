@@ -3,13 +3,15 @@
 title: Record commits and edited files of omp and Codex sessions
 status: draft
 type: feature
+priority: normal
 created_at: 2026-12-01T21:42:03Z
-updated_at: 2026-12-01T21:42:03Z
+updated_at: 2026-12-02T00:32:43Z
 parent: claude-sessions-zefk
 blocked_by:
     - claude-sessions-nmlj
     - claude-sessions-l8mo
     - claude-sessions-o4ox
+    - claude-sessions-62i8
 ---
 
 ## Review
