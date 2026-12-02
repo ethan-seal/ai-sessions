@@ -1,13 +1,13 @@
 ---
 # claude-sessions-dq9u
 title: Make the Codex source testable against generated rollout trees
-status: todo
+status: completed
 type: task
 priority: normal
 tags:
     - refactor
 created_at: 2026-12-01T20:48:26Z
-updated_at: 2026-12-02T20:51:32Z
+updated_at: 2026-12-02T21:21:20Z
 parent: claude-sessions-rcbm
 blocked_by:
     - claude-sessions-qyfs
