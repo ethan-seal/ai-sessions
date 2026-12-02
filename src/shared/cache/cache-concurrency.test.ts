@@ -1,7 +1,17 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parseTerm } from "../../domain/search";
 import { stampOf } from "./cache-db";
 import {
@@ -189,4 +199,63 @@ test(
     expect(later).toBe(0);
   }),
   30_000,
+);
+
+/** Overwrites the bytes of the cache file from `from` on, once its connections are closed and its log is folded in. */
+function overwriteFrom(cacheFile: string, from: number): void {
+  const db = new Database(cacheFile);
+  db.run("PRAGMA wal_checkpoint(TRUNCATE)");
+  db.close();
+  const size = statSync(cacheFile).size;
+  expect(size).toBeGreaterThan(from);
+  const fd = openSync(cacheFile, "r+");
+  writeSync(fd, Buffer.alloc(size - from, 0xab), 0, size - from, from);
+  closeSync(fd);
+}
+
+const DAMAGES: Record<string, (cacheFile: string) => void> = {
+  "a file that is not a database": (cacheFile) =>
+    writeFileSync(cacheFile, "this is not a sqlite file\n".repeat(400)),
+  "pages overwritten, the schema's among them": (cacheFile) =>
+    overwriteFrom(cacheFile, 100),
+};
+
+for (const [damage, apply] of Object.entries(DAMAGES)) {
+  test(
+    `${damage} gives what a run without a cache gives, and the next run parses no file`,
+    withScratch(async ({ dir, cacheFile }) => {
+      const uncached = await run(dir);
+      await run(dir, cacheFile);
+      mkdirSync(dirname(cacheFile), { recursive: true });
+      apply(cacheFile);
+
+      const damaged = await run(dir, cacheFile);
+      expect(printed(damaged)).toEqual(printed(uncached));
+      const next = await run(dir, cacheFile);
+      expect(printed(next)).toEqual(printed(uncached));
+      expect(next.parsed).toBe(0);
+    }),
+    60_000,
+  );
+}
+
+test(
+  "pages overwritten under a run give what a run without a cache gives, and the file is rebuilt by the next",
+  withScratch(async ({ dir, cacheFile }) => {
+    const uncached = await run(dir);
+    await run(dir, cacheFile);
+    overwriteFrom(cacheFile, 4096);
+
+    // The damage is met by a statement, not by opening: this run deletes the file and goes on without a cache.
+    const damaged = await run(dir, cacheFile);
+    expect(printed(damaged)).toEqual(printed(uncached));
+    expect(damaged.parsed).toBe(FILE_COUNT);
+    const rebuilt = await run(dir, cacheFile);
+    expect(printed(rebuilt)).toEqual(printed(uncached));
+    expect(rebuilt.parsed).toBe(FILE_COUNT);
+    const next = await run(dir, cacheFile);
+    expect(printed(next)).toEqual(printed(uncached));
+    expect(next.parsed).toBe(0);
+  }),
+  60_000,
 );
