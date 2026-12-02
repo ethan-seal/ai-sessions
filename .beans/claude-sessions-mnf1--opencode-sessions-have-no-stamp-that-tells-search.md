@@ -1,13 +1,13 @@
 ---
 # claude-sessions-mnf1
 title: OpenCode sessions have no stamp that tells search an index row is stale
-status: draft
+status: todo
 type: task
 priority: normal
 tags:
     - finding
 created_at: 2026-12-01T20:48:26Z
-updated_at: 2026-12-01T21:21:17Z
+updated_at: 2026-12-02T19:13:04Z
 parent: claude-sessions-rcbm
 ---
 

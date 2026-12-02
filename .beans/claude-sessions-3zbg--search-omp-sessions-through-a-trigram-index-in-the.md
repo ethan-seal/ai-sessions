@@ -1,15 +1,16 @@
 ---
 # claude-sessions-3zbg
 title: Search omp sessions through a trigram index in the cache
-status: draft
+status: todo
 type: task
 priority: normal
 created_at: 2026-12-01T20:48:26Z
-updated_at: 2026-12-01T21:20:15Z
+updated_at: 2026-12-02T20:53:06Z
 parent: claude-sessions-rcbm
 blocked_by:
     - claude-sessions-f7tz
     - claude-sessions-oi4q
+    - claude-sessions-n6z6
 ---
 
 ## Review

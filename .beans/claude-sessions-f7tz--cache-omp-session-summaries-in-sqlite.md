@@ -1,16 +1,17 @@
 ---
 # claude-sessions-f7tz
 title: Cache omp session summaries in SQLite
-status: draft
+status: todo
 type: task
 priority: normal
 created_at: 2026-12-01T20:48:26Z
-updated_at: 2026-12-01T21:27:32Z
+updated_at: 2026-12-02T20:52:57Z
 parent: claude-sessions-rcbm
 blocked_by:
     - claude-sessions-6e2d
     - claude-sessions-255e
     - claude-sessions-gk27
+    - claude-sessions-n6z6
 ---
 
 ## Review

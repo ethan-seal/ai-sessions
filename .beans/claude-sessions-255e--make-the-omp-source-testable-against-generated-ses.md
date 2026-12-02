@@ -1,13 +1,13 @@
 ---
 # claude-sessions-255e
 title: Make the omp source testable against generated session trees
-status: draft
+status: todo
 type: task
 priority: normal
 tags:
     - refactor
 created_at: 2026-12-01T20:48:26Z
-updated_at: 2026-12-01T21:27:44Z
+updated_at: 2026-12-02T20:51:23Z
 parent: claude-sessions-rcbm
 blocked_by:
     - claude-sessions-qyfs

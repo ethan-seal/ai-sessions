@@ -52,9 +52,11 @@ updated_at: 2026-12-01T21:28:40Z
 ## Shared hazards
 
 - A summary row never holds the project directory; it is computed when a row is read.
+- Every SQLite file, a cache file or another tool's database, is opened through `src/shared/sqlite.ts` under one policy for locks, live writers and damaged files (claude-sessions-n6z6); no source constructs a `Database` itself.
 
 ## Acceptance for the whole arc
 
 - `bun run check` → exit 0.
 - `bun src/index.ts list` and `search functools` print the same sessions before and after the arc; the second `list` and `search` over omp are at least three times faster.
 - `ls ~/.cache/ai-sessions` shows `sessions.sqlite`, `omp.sqlite` and `codex.sqlite`.
+- Two runs at once, a damaged cache file, or a locked Codex or OpenCode database leave `list` and `search` printing the sessions they print otherwise, OpenCode's excepted with a line on stderr (the tests of claude-sessions-n6z6).

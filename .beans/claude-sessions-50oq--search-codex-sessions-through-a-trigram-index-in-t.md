@@ -1,15 +1,16 @@
 ---
 # claude-sessions-50oq
 title: Search Codex sessions through a trigram index in the cache
-status: draft
+status: todo
 type: task
 priority: normal
 created_at: 2026-12-01T20:48:26Z
-updated_at: 2026-12-01T21:21:04Z
+updated_at: 2026-12-02T20:53:03Z
 parent: claude-sessions-rcbm
 blocked_by:
     - claude-sessions-hh26
     - claude-sessions-oi4q
+    - claude-sessions-n6z6
 ---
 
 ## Review

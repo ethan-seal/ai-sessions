@@ -1,13 +1,13 @@
 ---
 # claude-sessions-oi4q
 title: Share the index-or-scan file search between sources
-status: draft
+status: todo
 type: task
 priority: normal
 tags:
     - refactor
 created_at: 2026-12-01T20:50:09Z
-updated_at: 2026-12-01T21:19:31Z
+updated_at: 2026-12-02T20:52:48Z
 parent: claude-sessions-rcbm
 blocked_by:
     - claude-sessions-6e2d
