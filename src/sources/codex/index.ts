@@ -11,8 +11,11 @@ import type { SessionSummary } from "../../domain/session";
 import type { Transcript, TranscriptEntry } from "../../domain/transcript";
 import {
   type FileSummary,
+  openSummaryStore,
   parseSessionFile,
   type SessionFacts,
+  type SummaryStore,
+  summarizeListed,
   withProjectDir,
 } from "../../shared/cache/summary-store";
 import {
@@ -27,7 +30,7 @@ import {
   readJsonlObjects,
 } from "../../shared/jsonl";
 import { isMetaOrCommand, singleLine } from "../../shared/messages";
-import { HOME, tildify, untildify } from "../../shared/paths";
+import { HOME, sourceCacheFile, tildify, untildify } from "../../shared/paths";
 import { readForeignDatabase } from "../../shared/sqlite";
 import type { SessionSource } from "../session-source";
 
@@ -63,23 +66,31 @@ interface CodexTranscriptEntry {
 export const codexSource: SessionSource = createCodexSource(
   join(CODEX_HOME, "sessions"),
   join(CODEX_HOME, "state_5.sqlite"),
+  sourceCacheFile("codex"),
 );
 
 /**
  * A Codex source over `sessionsDir`, which holds rollout files under
- * `YYYY/MM/DD/`, and the state database at `stateDb`.
+ * `YYYY/MM/DD/`, and the state database at `stateDb`. Rollout files are
+ * summarised through a store in `cacheFile`, opened when first needed.
  */
 export function createCodexSource(
   sessionsDir: string,
   stateDb: string,
+  cacheFile: string,
 ): SessionSource {
+  let store: SummaryStore | undefined;
+  const summaries = (): SummaryStore => {
+    store ??= openSummaryStore(cacheFile, parseCodexFile, SUMMARY_VERSION);
+    return store;
+  };
   return {
     source: "codex",
     async discoverSessions() {
-      return discoverCodexSessions(sessionsDir, stateDb);
+      return discoverCodexSessions(sessionsDir, stateDb, summaries);
     },
     async search(term) {
-      return searchCodexSessions(sessionsDir, stateDb, term);
+      return searchCodexSessions(sessionsDir, stateDb, summaries, term);
     },
     async loadTranscript(session) {
       return loadCodexTranscript(session);
@@ -93,27 +104,29 @@ export function createCodexSource(
 export async function discoverCodexSessions(
   sessionsDir: string,
   stateDb: string,
+  summaries: () => SummaryStore,
 ): Promise<SessionSummary[]> {
   const dbSessions = getCodexSessionsFromDb(stateDb);
   if (dbSessions.length > 0) return dbSessions;
 
-  return from(await getCodexRolloutPaths(sessionsDir))
-    .mapConcurrent(parseCodexFile, { limit: FILE_READ_CONCURRENCY })
-    .map((summary) => withProjectDir(summary, codexProjectDir))
-    .flatMap((parse) => (parse.kind === "session" ? [parse.session] : []))
-    .toArray();
+  return summarizeListed(
+    summaries(),
+    sessionsDir,
+    await getCodexRolloutPaths(sessionsDir),
+    codexProjectDir,
+  );
 }
 
 export async function searchCodexSessions(
   sessionsDir: string,
   stateDb: string,
+  summaries: () => SummaryStore,
   term: ParsedSearchTerm,
 ): Promise<SearchResult[]> {
   const sessions = new Map(
-    (await discoverCodexSessions(sessionsDir, stateDb)).map((session) => [
-      session.backingRef,
-      session,
-    ]),
+    (await discoverCodexSessions(sessionsDir, stateDb, summaries)).map(
+      (session) => [session.backingRef, session],
+    ),
   );
 
   const mayMatch = buildPrefilter(term);
@@ -124,7 +137,8 @@ export async function searchCodexSessions(
         if (!hit) return null;
 
         const session =
-          sessions.get(filePath) ?? (await readCodexSession(filePath));
+          sessions.get(filePath) ??
+          (await readCodexSession(summaries(), filePath));
         if (!session) return null;
 
         const matchedText = singleLine(hit.text);
@@ -256,11 +270,21 @@ function codexProjectDir(cwd: string, filePath: string): string {
 }
 
 async function readCodexSession(
+  store: SummaryStore,
   filePath: string,
 ): Promise<SessionSummary | null> {
-  const parse = withProjectDir(await parseCodexFile(filePath), codexProjectDir);
+  const parse = withProjectDir(await store.summary(filePath), codexProjectDir);
   return parse.kind === "session" ? parse.session : null;
 }
+
+/**
+ * The version of what `parseCodexFile` gives. Bump it whenever that changes
+ * (the Codex record parser `asCodexRecord`, `parseCodexSession`,
+ * `codexSearchEntry`, `isMetaOrCommand`, `singleLine`, `readFileBytes`,
+ * `parseJsonlBytes`, anything they call): rows written under another version
+ * are parsed again, and rows written under this one are served as they are.
+ */
+const SUMMARY_VERSION = 1;
 
 /** What parsing a Codex rollout file gives. Nothing but the file's bytes and path may reach it. */
 export function parseCodexFile(filePath: string): Promise<FileSummary> {
