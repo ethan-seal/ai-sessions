@@ -5,6 +5,10 @@ import type { ParsedSearchTerm, SearchResult } from "../../domain/search";
 import { matchesTerm, type TextPrefilter } from "../../domain/search";
 import type { SessionSummary } from "../../domain/session";
 import type { Transcript, TranscriptEntry } from "../../domain/transcript";
+import {
+  type MessageIndex,
+  openMessageIndex,
+} from "../../shared/cache/message-index";
 import { searchFileTree } from "../../shared/cache/search-file-tree";
 import {
   type FileSummary,
@@ -60,7 +64,8 @@ export const codexSource: SessionSource = createCodexSource(
 /**
  * A Codex source over `sessionsDir`, which holds rollout files under
  * `YYYY/MM/DD/`, and the state database at `stateDb`. Rollout files are
- * summarised through a store in `cacheFile`, opened when first needed.
+ * summarised through a store, and searched through an index, in `cacheFile`,
+ * each opened when first needed.
  */
 export function createCodexSource(
   sessionsDir: string,
@@ -72,13 +77,30 @@ export function createCodexSource(
     store ??= openSummaryStore(cacheFile, parseCodexFile, SUMMARY_VERSION);
     return store;
   };
+  let index: MessageIndex | null | undefined;
+  const messages = (): MessageIndex | null => {
+    if (index === undefined) {
+      index = openMessageIndex(
+        cacheFile,
+        MESSAGE_INDEX_VERSION,
+        codexSearchedText,
+      );
+    }
+    return index;
+  };
   return {
     source: "codex",
     async discoverSessions() {
       return discoverCodexSessions(sessionsDir, stateDb, summaries);
     },
     async search(term) {
-      return searchCodexSessions(sessionsDir, stateDb, summaries, term);
+      return searchCodexSessions(
+        sessionsDir,
+        stateDb,
+        summaries,
+        messages(),
+        term,
+      );
     },
     async loadTranscript(session) {
       return loadCodexTranscript(session);
@@ -105,10 +127,17 @@ export async function discoverCodexSessions(
   );
 }
 
+/**
+ * Searches every rollout file for `term`. Through `index` (see
+ * `message-index.ts` for the property and its three rules) each file is read
+ * only at the lines the index offers; a file the index cannot vouch for, a
+ * term it cannot answer, or no index at all, is scanned whole.
+ */
 export async function searchCodexSessions(
   sessionsDir: string,
   stateDb: string,
   summaries: () => SummaryStore,
+  index: MessageIndex | null,
   term: ParsedSearchTerm,
 ): Promise<SearchResult[]> {
   const sessions = new Map(
@@ -121,8 +150,8 @@ export async function searchCodexSessions(
     sessionsDir,
     await getCodexRolloutPaths(sessionsDir),
     term,
-    null,
-    0,
+    index,
+    MESSAGE_INDEX_VERSION,
     firstCodexHit,
     (filePath, hit) => codexSearchResult(filePath, hit, sessions, summaries),
   );
@@ -269,6 +298,25 @@ async function readCodexSession(
 ): Promise<SessionSummary | null> {
   const parse = withProjectDir(await store.summary(filePath), codexProjectDir);
   return parse.kind === "session" ? parse.session : null;
+}
+
+/**
+ * The version of what `codexSearchedText` gives. Bump it whenever that changes
+ * (`codexSearchEntry`, `isMetaOrCommand`, `asCodexRecord`, `parseJsonLine`, how
+ * the index stores the text): rows built under another version are built again.
+ */
+export const MESSAGE_INDEX_VERSION = 1;
+
+/**
+ * The text the message index stores for a line: the text of its search entry,
+ * or null when it has none. It must return `codexSearchEntry(record).text`, the
+ * text `firstCodexHit` tests, or a match is dropped silently; bump
+ * `MESSAGE_INDEX_VERSION` when `codexSearchEntry`, `isMetaOrCommand` or
+ * `parseJsonLine` change.
+ */
+export function codexSearchedText(line: string): string | null {
+  const record = parseJsonLine(line, asCodexRecord);
+  return record ? (codexSearchEntry(record)?.text ?? null) : null;
 }
 
 /**
