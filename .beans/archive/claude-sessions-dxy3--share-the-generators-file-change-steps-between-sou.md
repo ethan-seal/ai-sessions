@@ -1,13 +1,13 @@
 ---
 # claude-sessions-dxy3
 title: Share the generators' file-change steps between sources
-status: todo
+status: completed
 type: task
 priority: normal
 tags:
     - refactor
 created_at: 2026-12-02T21:54:30Z
-updated_at: 2026-12-02T21:59:01Z
+updated_at: 2026-12-02T22:59:46Z
 parent: claude-sessions-rcbm
 ---
 
