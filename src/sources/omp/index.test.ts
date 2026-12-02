@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseTerm } from "../../domain/search";
+import { historySeeds } from "../../shared/generated-history";
+import { ompHistory } from "./generated-history";
 import { createOmpSource } from "./index";
 
 const SESSION_ID = "01a20513-39dd-7451-9537-9c80062bf3f9";
@@ -245,3 +247,73 @@ test("resume opens the session file with omp in the session's directory", async 
     cwd: "/work/proj",
   });
 });
+
+function byPath(a: { backingRef: string }, b: { backingRef: string }): number {
+  return a.backingRef < b.backingRef ? -1 : 1;
+}
+
+for (const seed of historySeeds()) {
+  test(`discovery equals the generated history after every step (SEED=${seed})`, async () => {
+    const history = ompHistory(seed);
+    try {
+      const source = createOmpSource(history.sessionsDir);
+      for (const step of history.steps) {
+        const state = step();
+        const found = [...(await source.discoverSessions())].sort(byPath);
+        expect({ step: state.description, sessions: found }).toEqual({
+          step: state.description,
+          sessions: state.sessions,
+        });
+      }
+    } finally {
+      history.dispose();
+    }
+  });
+
+  test(`search finds each planted word in its session and no hidden word (SEED=${seed})`, async () => {
+    const history = ompHistory(seed);
+    try {
+      const source = createOmpSource(history.sessionsDir);
+      let found = 0;
+      let hidden = 0;
+      for (const step of history.steps) {
+        const state = step();
+        for (const planted of state.words) {
+          found++;
+          const results = await source.search(parseTerm(planted.word));
+          expect({
+            step: state.description,
+            word: planted.word,
+            results: results.map((result) => ({
+              session: result.session,
+              role: result.matchRole,
+              previewHoldsWord: result.preview.includes(planted.word),
+            })),
+          }).toEqual({
+            step: state.description,
+            word: planted.word,
+            results: [
+              {
+                session: planted.session,
+                role: planted.role,
+                previewHoldsWord: true,
+              },
+            ],
+          });
+        }
+        for (const word of state.hiddenWords) {
+          hidden++;
+          expect({
+            step: state.description,
+            word,
+            results: await source.search(parseTerm(word)),
+          }).toEqual({ step: state.description, word, results: [] });
+        }
+      }
+      expect(found).toBeGreaterThan(0);
+      expect(hidden).toBeGreaterThan(0);
+    } finally {
+      history.dispose();
+    }
+  });
+}
