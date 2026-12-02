@@ -215,6 +215,8 @@ The tool uses these default paths:
 - **Codex home**: `$CODEX_HOME` or `~/.codex/`
 - **omp sessions**: `$PI_CODING_AGENT_DIR/sessions` or `~/.omp/agent/sessions/`
 - **Session caches**: one SQLite file per source in `$XDG_CACHE_HOME/ai-sessions/` (`~/.cache/ai-sessions/` by default): `sessions.sqlite` for Claude Code, `<source>.sqlite` for any other source that keeps a cache. The Claude Code cache saves what `list` shows for each Claude Code session so unchanged session files are not read again. Deleting the `ai-sessions` cache directory is safe; the next run rebuilds it, as slowly as a first run.
+  Runs may share a cache file: two at once, or one while another program has it locked, print the usual results, and a run that cannot write to the cache for 5 seconds goes on without it. A cache file that is damaged or not a database is deleted and rebuilt, and that run prints the usual results too.
+- **Tool databases that cannot be read**: Codex's and OpenCode's databases are opened read-only and waited for up to 1 second. If Codex's is locked, damaged or unreadable, its sessions come from its rollout files, as when the database is missing. If OpenCode's is, its sessions are left out of the output, the exit status stays 0 and stderr says `OpenCode database could not be read (<SQLite's message>); its sessions are left out.`
 - **Pager**: `$PAGER` environment variable (defaults to `less -R`)
 
 ## Requirements

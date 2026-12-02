@@ -1,5 +1,3 @@
-import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { from } from "functools";
 import type { ResumeTarget } from "../../domain/resume";
@@ -25,6 +23,7 @@ import {
 } from "../../shared/jsonl";
 import { isMetaOrCommand, singleLine } from "../../shared/messages";
 import { HOME, tildify, untildify } from "../../shared/paths";
+import { readForeignDatabase } from "../../shared/sqlite";
 import type { SessionSource } from "../session-source";
 
 /** Where Codex keeps its data: `$CODEX_HOME`, `~/.codex` by default. */
@@ -192,18 +191,10 @@ function asCodexRecord(value: unknown): CodexRecord | null {
 }
 
 function getCodexSessionsFromDb(stateDb: string): SessionSummary[] {
-  if (!existsSync(stateDb)) return [];
-
-  let db: Database;
-  try {
-    db = new Database(stateDb, { readonly: true });
-  } catch {
-    return [];
-  }
-
-  try {
-    const rows = db
-      .query(`
+  // On any failure the rollout files give the sessions, as when there is no database.
+  const read = readForeignDatabase(stateDb, (db) =>
+    db
+      .query<CodexThreadRow, []>(`
       SELECT
         id,
         rollout_path,
@@ -218,23 +209,22 @@ function getCodexSessionsFromDb(stateDb: string): SessionSummary[] {
       WHERE archived = 0
       ORDER BY updated_at_ms DESC, updated_at DESC
     `)
-      .all() as CodexThreadRow[];
+      .all(),
+  );
+  if (!read.ok) return [];
 
-    return rows.map((row) => ({
-      id: row.id,
-      source: "codex",
-      projectDir: tildify(row.cwd),
-      cwd: row.cwd,
-      title: row.title || "",
-      firstMessage: singleLine(row.first_user_message || ""),
-      startedAt: codexIsoFromTime(row.created_at_ms, row.created_at),
-      lastActiveAt: codexIsoFromTime(row.updated_at_ms, row.updated_at),
-      backingRef: row.rollout_path,
-      skillEval: false,
-    }));
-  } finally {
-    db.close();
-  }
+  return read.value.map((row) => ({
+    id: row.id,
+    source: "codex",
+    projectDir: tildify(row.cwd),
+    cwd: row.cwd,
+    title: row.title || "",
+    firstMessage: singleLine(row.first_user_message || ""),
+    startedAt: codexIsoFromTime(row.created_at_ms, row.created_at),
+    lastActiveAt: codexIsoFromTime(row.updated_at_ms, row.updated_at),
+    backingRef: row.rollout_path,
+    skillEval: false,
+  }));
 }
 
 export async function getCodexRolloutPaths(

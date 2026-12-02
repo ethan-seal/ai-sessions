@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -13,7 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { openCacheDatabase } from "./sqlite";
+import { openCacheDatabase, readForeignDatabase } from "./sqlite";
 
 function withScratch(body: (file: string) => void) {
   return () => {
@@ -142,5 +143,95 @@ test(
     expect(handle?.attempt((db) => db.run("INSERT INTO t VALUES (1)")).ok).toBe(
       true,
     );
+  }),
+);
+
+test(
+  "a foreign read gives what its read gives, from one transaction, and leaves nothing behind",
+  withScratch((file) => {
+    mkdirSync(dirname(file), { recursive: true });
+    const db = new Database(file, { create: true });
+    createTable(db);
+    db.run("INSERT INTO t VALUES (1), (2)");
+    db.close();
+
+    const read = readForeignDatabase(file, (readable) => ({
+      count: readable
+        .query<{ n: number }, []>("SELECT count(*) AS n FROM t")
+        .get(),
+      inTransaction: readable.inTransaction,
+    }));
+    expect(read).toEqual({
+      ok: true,
+      value: { count: { n: 2 }, inTransaction: true },
+    });
+    expect(readdirSync(dirname(file))).toEqual(["cache.sqlite"]);
+  }),
+);
+
+test(
+  "a foreign read of a missing file is missing and creates nothing",
+  withScratch((file) => {
+    expect(readForeignDatabase(file, () => 1)).toEqual({
+      ok: false,
+      failure: { kind: "missing" },
+    });
+    expect(existsSync(dirname(file))).toBe(false);
+  }),
+);
+
+test(
+  "a foreign read of a file that is not a database fails with SQLite's message and deletes nothing",
+  withScratch((file) => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, "this is not a sqlite file\n".repeat(400));
+    expect(
+      readForeignDatabase(file, (db) => db.query("SELECT 1 FROM t").get()),
+    ).toEqual({
+      ok: false,
+      failure: { kind: "failed", message: "file is not a database" },
+    });
+    expect(existsSync(file)).toBe(true);
+  }),
+);
+
+test(
+  "a foreign read of a locked file fails after about a second with SQLite's message",
+  withScratch((file) => {
+    mkdirSync(dirname(file), { recursive: true });
+    // Referenced until the assertions: a collected `Database` drops its lock.
+    const holder = new Database(file, { create: true });
+    createTable(holder);
+    holder.run("BEGIN EXCLUSIVE");
+
+    const started = performance.now();
+    const read = readForeignDatabase(file, (db) =>
+      db.query("SELECT x FROM t").all(),
+    );
+    const elapsed = performance.now() - started;
+    expect(read).toEqual({
+      ok: false,
+      failure: { kind: "failed", message: "database is locked" },
+    });
+    expect(elapsed).toBeGreaterThanOrEqual(900);
+    expect(elapsed).toBeLessThan(2000);
+    holder.run("ROLLBACK");
+    holder.close();
+  }),
+);
+
+test(
+  "a foreign read whose read throws fails with the message and never throws",
+  withScratch((file) => {
+    mkdirSync(dirname(file), { recursive: true });
+    new Database(file, { create: true }).close();
+    expect(
+      readForeignDatabase(file, () => {
+        throw new Error("read failed");
+      }),
+    ).toEqual({
+      ok: false,
+      failure: { kind: "failed", message: "read failed" },
+    });
   }),
 );
