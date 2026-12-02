@@ -1,13 +1,13 @@
 ---
 # claude-sessions-6e2d
 title: Move the cache layer out of the Claude source
-status: todo
+status: completed
 type: task
 priority: normal
 tags:
     - refactor
 created_at: 2026-12-01T20:48:26Z
-updated_at: 2026-12-02T20:49:39Z
+updated_at: 2026-12-02T20:58:32Z
 parent: claude-sessions-rcbm
 ---
 
