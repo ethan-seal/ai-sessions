@@ -45,7 +45,7 @@ blocked_by:
 
 ### Commit 2: Pick the turns around matches
 
-A pure function over `TranscriptEntry[]`: groups entries into turns, finds turns with an entry whose `text` `matchesTerm`, widens each by `-C` turns, merges overlapping windows, and returns the kept runs with, for each gap, the number of turns and the address range (the `record` of the previous bean) omitted. Nothing calls it yet.
+An exported `transcriptTurns(entries)` splits `TranscriptEntry[]` into turns (the digest bean, claude-sessions-kmjd, reuses it). A pure function over the entries calls it, finds turns with an entry whose `text` `matchesTerm`, widens each by `-C` turns, merges overlapping windows, and returns the kept runs with, for each gap, the number of turns and the address range (the `record` of the previous bean) omitted. Nothing calls it yet.
 
 ### Commit 3: `show --around` and `-C`
 

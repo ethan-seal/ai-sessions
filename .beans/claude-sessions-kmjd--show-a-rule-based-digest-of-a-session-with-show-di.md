@@ -35,17 +35,17 @@ blocked_by:
 
 **My choices, unconfirmed:** 5 head and 5 tail lines of output; other tool calls omitted; compaction summaries and Codex `# AGENTS.md instructions`, `<skill>` and `<hook_prompt` text count as injected context; `[exit N]` shown only where the source states one (Claude, Codex).
 
-**Background**: `show` prints every entry; `--short` only cuts each to 200 characters [E1]. Claude and omp already leave thinking, attachments, system and api-request records out of a transcript [E2]; what remains is reminder text inside entries, injected context beyond the six prefixes `isMetaOrCommand` knows [E3], and bulk tool output. Entries gain call ids, kinds, paths, ranges, patches and exit codes in the facts bean (Carry tool-call facts on transcript entries).
+**Background**: `show` prints every entry with non-empty text; `--short` only flattens and cuts each to 200 characters [E1]. Claude and omp already leave thinking blocks, attachments, system and api-request records out of a transcript [E2]. Only the Claude and Codex sources drop user text matching the prefixes `isMetaOrCommand` knows [E3]; omp and OpenCode keep it. What remains is reminder text inside entries, injected context beyond those prefixes [E4], and bulk tool output. Entries gain call ids, kinds, paths, ranges, patches and exit codes in the facts bean (Carry tool-call facts on transcript entries), and turns come from the `--around` bean's exported `transcriptTurns`.
 
 ## The edit
 
 ### Commit 1: Digest skeleton: prompts and final replies
 
-A function from entries to the digest text, and `show --digest`. It groups entries into turns (as `--around` does), keeps each user entry and the last assistant entry of the turn, strips `<system-reminder>` spans, drops injected-context user entries [E3, E4], and prints addresses. Tool entries are dropped for now.
+A function from entries to the digest text, and `show --digest`. It splits entries with `transcriptTurns`, keeps each user entry and the last assistant entry of the turn, strips `<system-reminder>` spans, and prints addresses. It drops a user entry for which `isMetaOrCommand` or a new `isInjectedContext` holds, for every source; `isInjectedContext` sits beside `isMetaOrCommand` in `messages.ts` and tests the prefixes in E4. Those prefixes are not added to `isMetaOrCommand`, which plain `show`, list titles and the index text use. `cmdShow`'s `short` flag becomes one show mode (full, short or digest), so `--digest` with `--short` is a parse error. Tool entries are dropped for now.
 
 ### Commit 2: Edits, writes and commands
 
-Pairs each call with its result by `callId`. An edit prints `edit <path> #addr` and its patch (old and new text as `-`/`+` lines, or the patch as the source gave it); a write prints `write <path>`, then its content as `+` lines. A bash call prints `$ <command> [exit N]`, then its output: all of it up to 10 lines, else 5, the omission notice above, 5. Any block over 40 lines is cut the same way.
+Pairs each call with its result by `callId`. An edit prints `edit <path> #addr` and its patch (old and new text as `-`/`+` lines, or the patch as the source gave it); a write prints `write <path>`, then its content as `+` lines. A bash call prints `$ <command> [exit N]`, then its output: all of it up to 10 lines, else 5, the omission notice above, 5. Any block over 40 lines is cut the same way. A call with no result entry (omp leaves out empty output) prints the call line alone.
 
 ### Commit 3: Reads
 
@@ -81,13 +81,20 @@ A read result prints `[read <path>:<L1>-<L2>, <N> lines] #addr`, L1 being the ra
 
 ### Code
 
-**E1.** `src/commands/show.ts` `cmdShow` prints `renderTranscript` over every entry; `src/output/human.ts` `renderTranscriptEntries` truncates to 200 characters under `short` and drops nothing else.
+**E1.** `src/commands/show.ts` `cmdShow` prints `renderTranscript` over every entry; `src/output/human.ts` `renderTranscriptEntries` skips entries whose trimmed text is empty and, under `short`, flattens newlines and truncates to 200 characters.
 
-**E2.** `src/sources/claude/index.ts` `transcriptEntriesForRecord` returns entries only for `user` and `assistant` records and only for `text`, `tool_use` and `tool_result` blocks, so thinking, attachment, system and api-request records give none; `src/sources/omp/index.ts` `ompEntries` returns entries only for `message` records.
+**E2.** `src/sources/claude/index.ts` `transcriptEntriesForRecord` returns entries only for timestamped, non-meta `user` and `assistant` records and only for `text`, `tool_use` and `tool_result` blocks, so thinking blocks and attachment, system and api-request records give none; `src/sources/omp/index.ts` `ompEntries` returns entries only for `message` records.
 
 ### Lists
 
-**E3.** `src/shared/messages.ts` `isMetaOrCommand` tests six prefixes: `grep -c 'startsWith(' src/shared/messages.ts` → prints `6`
+**E3.** Of the four sources, only the Claude and Codex ones call `isMetaOrCommand` from `src/shared/messages.ts`; `src/sources/omp/index.ts` and `src/sources/opencode/index.ts` do not.
+```sh
+rg -c 'isMetaOrCommand\(' src/sources/claude/index.ts src/sources/codex/index.ts src/sources/omp/index.ts src/sources/opencode/index.ts | sort
+```
+```expect
+src/sources/claude/index.ts:3
+src/sources/codex/index.ts:2
+```
 
 ### Outside
 
