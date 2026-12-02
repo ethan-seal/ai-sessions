@@ -26,11 +26,10 @@ import { isMetaOrCommand, singleLine } from "../../shared/messages";
 import { HOME, tildify, untildify } from "../../shared/paths";
 import type { SessionSource } from "../session-source";
 
+/** Where Codex keeps its data: `$CODEX_HOME`, `~/.codex` by default. */
 const CODEX_HOME = process.env.CODEX_HOME
   ? untildify(process.env.CODEX_HOME)
   : join(HOME, ".codex");
-const CODEX_SESSIONS_DIR = join(CODEX_HOME, "sessions");
-const CODEX_STATE_DB = join(CODEX_HOME, "state_5.sqlite");
 
 interface CodexThreadRow {
   id: string;
@@ -56,44 +55,63 @@ interface CodexTranscriptEntry {
   time: string;
 }
 
-export const codexSource: SessionSource = {
-  source: "codex",
-  async discoverSessions() {
-    return discoverCodexSessions();
-  },
-  async search(term) {
-    return searchCodexSessions(term);
-  },
-  async loadTranscript(session) {
-    return loadCodexTranscript(session);
-  },
-  async getResumeTarget(session) {
-    return getCodexResumeTarget(session);
-  },
-};
+export const codexSource: SessionSource = createCodexSource(
+  join(CODEX_HOME, "sessions"),
+  join(CODEX_HOME, "state_5.sqlite"),
+);
 
-export async function discoverCodexSessions(): Promise<SessionSummary[]> {
-  const dbSessions = getCodexSessionsFromDb();
+/**
+ * A Codex source over `sessionsDir`, which holds rollout files under
+ * `YYYY/MM/DD/`, and the state database at `stateDb`.
+ */
+export function createCodexSource(
+  sessionsDir: string,
+  stateDb: string,
+): SessionSource {
+  return {
+    source: "codex",
+    async discoverSessions() {
+      return discoverCodexSessions(sessionsDir, stateDb);
+    },
+    async search(term) {
+      return searchCodexSessions(sessionsDir, stateDb, term);
+    },
+    async loadTranscript(session) {
+      return loadCodexTranscript(session);
+    },
+    async getResumeTarget(session) {
+      return getCodexResumeTarget(session);
+    },
+  };
+}
+
+export async function discoverCodexSessions(
+  sessionsDir: string,
+  stateDb: string,
+): Promise<SessionSummary[]> {
+  const dbSessions = getCodexSessionsFromDb(stateDb);
   if (dbSessions.length > 0) return dbSessions;
 
-  return from(await getCodexRolloutPaths())
+  return from(await getCodexRolloutPaths(sessionsDir))
     .mapConcurrent(parseCodexSession, { limit: FILE_READ_CONCURRENCY })
     .filter((session): session is SessionSummary => session !== null)
     .toArray();
 }
 
 export async function searchCodexSessions(
+  sessionsDir: string,
+  stateDb: string,
   term: ParsedSearchTerm,
 ): Promise<SearchResult[]> {
   const sessions = new Map(
-    (await discoverCodexSessions()).map((session) => [
+    (await discoverCodexSessions(sessionsDir, stateDb)).map((session) => [
       session.backingRef,
       session,
     ]),
   );
 
   const mayMatch = buildPrefilter(term);
-  return from(await getCodexRolloutPaths())
+  return from(await getCodexRolloutPaths(sessionsDir))
     .mapConcurrent(
       async (filePath): Promise<SearchResult | null> => {
         const hit = await findCodexMatch(filePath, term, mayMatch);
@@ -171,12 +189,12 @@ function asCodexRecord(value: unknown): CodexRecord | null {
   };
 }
 
-function getCodexSessionsFromDb(): SessionSummary[] {
-  if (!existsSync(CODEX_STATE_DB)) return [];
+function getCodexSessionsFromDb(stateDb: string): SessionSummary[] {
+  if (!existsSync(stateDb)) return [];
 
   let db: Database;
   try {
-    db = new Database(CODEX_STATE_DB, { readonly: true });
+    db = new Database(stateDb, { readonly: true });
   } catch {
     return [];
   }
@@ -217,7 +235,9 @@ function getCodexSessionsFromDb(): SessionSummary[] {
   }
 }
 
-export async function getCodexRolloutPaths(): Promise<string[]> {
+export async function getCodexRolloutPaths(
+  sessionsDir: string,
+): Promise<string[]> {
   const walk = async (dirPath: string): Promise<string[]> =>
     from(await safeReaddir(dirPath))
       .map((name) => join(dirPath, name))
@@ -230,7 +250,7 @@ export async function getCodexRolloutPaths(): Promise<string[]> {
       })
       .toArray();
 
-  return walk(CODEX_SESSIONS_DIR);
+  return walk(sessionsDir);
 }
 
 async function parseCodexSession(
