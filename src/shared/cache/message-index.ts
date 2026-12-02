@@ -1,9 +1,10 @@
-import type { Database, Statement } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import { from } from "functools";
 import type { ParsedSearchTerm } from "../../domain/search";
 import { FILE_READ_CONCURRENCY } from "../fs";
 import { bufferLines, readFileBytes } from "../jsonl";
-import { openDatabase, type Stamp, stampOf } from "./cache-db";
+import { type CacheHandle, openCacheDatabase } from "../sqlite";
+import { type Stamp, stampOf } from "./cache-db";
 
 /**
  * A trigram index, in the cache file, of the text of the lines of a source's
@@ -91,22 +92,27 @@ interface FileRow {
   version: number;
 }
 
-interface Index {
-  db: Database;
-  files: Statement<FileRow, []>;
-  upsertFile: Statement<
-    { id: number },
-    [path: string, size: number, mtimeNs: string, version: number]
-  >;
-  removeFile: Statement<unknown, [id: number]>;
-  removeRows: Statement<unknown, [id: number]>;
-  insertRow: Statement<
-    unknown,
-    [id: number, place: number, text: string, offset: number]
-  >;
-  matches: Statement<{ id: number; offset: number }, [pattern: string]>;
-  /** As `matches`, for patterns that escape `%`, `_` and `\`; a `LIKE` with `ESCAPE` took 150-300 ms over 150,000 rows against 5-30 ms without it, so it is used only for terms that need it. */
-  matchesEscaped: Statement<{ id: number; offset: number }, [pattern: string]>;
+const FILES_SQL = "SELECT id, path, size, mtime_ns, version FROM message_files";
+
+interface MatchRow {
+  id: number;
+  offset: number;
+}
+
+function createIndex(db: Database): void {
+  db.run(`CREATE TABLE IF NOT EXISTS message_files (
+    id INTEGER PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE,
+    size INTEGER NOT NULL,
+    mtime_ns TEXT NOT NULL,
+    version INTEGER NOT NULL
+  )`);
+  db.run(`CREATE VIRTUAL TABLE IF NOT EXISTS messages USING fts5(
+    text,
+    line_offset UNINDEXED,
+    tokenize = 'trigram',
+    detail = none
+  )`);
 }
 
 /**
@@ -119,83 +125,26 @@ export function openMessageIndex(
   version: number,
   textOf: TextOf,
 ): MessageIndex | null {
-  const index = openIndex(file);
-  if (!index) return null;
+  const cache = openCacheDatabase(file, createIndex);
+  if (!cache) return null;
   return {
-    async refresh(paths) {
-      try {
-        await refreshIndex(index, paths, version, textOf);
-      } catch {
-        // The index only saves time.
-      }
-    },
+    refresh: (paths) => refreshIndex(cache, paths, version, textOf),
     candidates(term) {
-      try {
-        return readCandidates(index, term);
-      } catch {
-        return null;
-      }
+      const read = cache.attempt((db) => readCandidates(db, term));
+      return read.ok ? read.value : null;
     },
   };
 }
 
-function openIndex(file: string): Index | null {
-  try {
-    const db = openDatabase(file);
-    db.run(`CREATE TABLE IF NOT EXISTS message_files (
-      id INTEGER PRIMARY KEY,
-      path TEXT NOT NULL UNIQUE,
-      size INTEGER NOT NULL,
-      mtime_ns TEXT NOT NULL,
-      version INTEGER NOT NULL
-    )`);
-    db.run(`CREATE VIRTUAL TABLE IF NOT EXISTS messages USING fts5(
-      text,
-      line_offset UNINDEXED,
-      tokenize = 'trigram',
-      detail = none
-    )`);
-    return {
-      db,
-      files: db.query(
-        "SELECT id, path, size, mtime_ns, version FROM message_files",
-      ),
-      upsertFile: db.query(
-        `INSERT INTO message_files (path, size, mtime_ns, version) VALUES (?, ?, ?, ?)
-         ON CONFLICT (path) DO UPDATE SET
-           size = excluded.size, mtime_ns = excluded.mtime_ns, version = excluded.version
-         RETURNING id`,
-      ),
-      removeFile: db.query("DELETE FROM message_files WHERE id = ?"),
-      removeRows: db.query(
-        `DELETE FROM messages WHERE rowid >= ?1 * ${ROWS_PER_FILE} AND rowid < (?1 + 1) * ${ROWS_PER_FILE}`,
-      ),
-      insertRow: db.query(
-        `INSERT INTO messages (rowid, text, line_offset) VALUES (?1 * ${ROWS_PER_FILE} + ?2, ?3, ?4)`,
-      ),
-      matches: db.query(
-        `SELECT rowid / ${ROWS_PER_FILE} AS id, line_offset AS offset FROM messages
-         WHERE text LIKE ? ORDER BY rowid`,
-      ),
-      matchesEscaped: db.query(
-        `SELECT rowid / ${ROWS_PER_FILE} AS id, line_offset AS offset FROM messages
-         WHERE text LIKE ? ESCAPE '\\' ORDER BY rowid`,
-      ),
-    };
-  } catch {
-    return null;
-  }
-}
-
 function readCandidates(
-  index: Index,
+  db: Database,
   term: ParsedSearchTerm,
 ): ReadonlyMap<string, IndexedFile> | null {
   if (!indexCanAnswer(term)) return null;
   // One transaction, so the stamps and the rows are of one moment.
-  const { files, rows } = index.db.transaction(() => ({
-    files: index.files.all(),
-    rows: matchingRows(index, term.text),
+  const { files, rows } = db.transaction(() => ({
+    files: db.query<FileRow, []>(FILES_SQL).all(),
+    rows: matchingRows(db, term.text),
   }))();
   const offsetsOf = Map.groupBy(rows, (row) => row.id);
   return new Map(
@@ -211,19 +160,46 @@ function readCandidates(
   );
 }
 
-/** The rows whose text `LIKE`-contains `text`, in rowid order. */
-function matchingRows(index: Index, text: string) {
-  if (!/[\\%_]/.test(text)) return index.matches.all(`%${text}%`);
-  return index.matchesEscaped.all(`%${text.replace(/[\\%_]/g, "\\$&")}%`);
+/**
+ * The rows whose text `LIKE`-contains `text`, in rowid order. A `LIKE` with
+ * `ESCAPE` took 150-300 ms over 150,000 rows against 5-30 ms without it, so
+ * it is used only for terms that escape `%`, `_` or `\`.
+ */
+function matchingRows(db: Database, text: string): MatchRow[] {
+  if (!/[\\%_]/.test(text)) {
+    return db
+      .query<MatchRow, [string]>(
+        `SELECT rowid / ${ROWS_PER_FILE} AS id, line_offset AS offset FROM messages
+         WHERE text LIKE ? ORDER BY rowid`,
+      )
+      .all(`%${text}%`);
+  }
+  return db
+    .query<MatchRow, [string]>(
+      `SELECT rowid / ${ROWS_PER_FILE} AS id, line_offset AS offset FROM messages
+       WHERE text LIKE ? ESCAPE '\\' ORDER BY rowid`,
+    )
+    .all(`%${text.replace(/[\\%_]/g, "\\$&")}%`);
 }
 
+/** Never throws: a statement that fails leaves the files it concerned as they were, to be scanned. */
 async function refreshIndex(
-  index: Index,
+  cache: CacheHandle,
   paths: readonly string[],
   version: number,
   textOf: TextOf,
 ): Promise<void> {
-  const known = new Map(index.files.all().map((row) => [row.path, row]));
+  const read = cache.attempt(
+    (db) =>
+      new Map(
+        db
+          .query<FileRow, []>(FILES_SQL)
+          .all()
+          .map((row) => [row.path, row]),
+      ),
+  );
+  if (!read.ok) return;
+  const known = read.value;
   const stale = (
     await from(paths)
       .mapConcurrent(async (path) => ({ path, stamp: await stampOf(path) }), {
@@ -241,18 +217,20 @@ async function refreshIndex(
   }
   await from(stale)
     .mapConcurrent(
-      ({ path, stamp }) => indexFile(index, path, stamp, version, textOf),
+      ({ path, stamp }) => indexFile(cache, path, stamp, version, textOf),
       { limit: FILE_READ_CONCURRENCY },
     )
     .toArray();
 
   const given = new Set(paths);
   const gone = [...known.values()].filter((row) => !given.has(row.path));
-  index.db
-    .transaction(() => {
-      for (const row of gone) removeFile(index, row.id);
-    })
-    .immediate();
+  cache.attempt((db) =>
+    db
+      .transaction(() => {
+        for (const row of gone) removeFile(db, row.id);
+      })
+      .immediate(),
+  );
 }
 
 function isCurrent(
@@ -270,7 +248,7 @@ function isCurrent(
 
 /** Replaces the file's rows with those of its bytes, read after `stamp` was taken. */
 async function indexFile(
-  index: Index,
+  cache: CacheHandle,
   path: string,
   stamp: Stamp,
   version: number,
@@ -278,46 +256,61 @@ async function indexFile(
 ): Promise<void> {
   const bytes = await readFileBytes(path);
   if (!bytes) return;
-  try {
-    const rows = await messageRows(bytes, textOf);
-    if (rows.length > ROWS_PER_FILE) throw new Error("too many rows");
-    index.db
-      .transaction(() => {
-        const row = index.upsertFile.get(
-          path,
-          stamp.size,
-          stamp.mtimeNs,
-          version,
-        );
-        if (!row) throw new Error("file row not returned");
-        index.removeRows.run(row.id);
-        rows.forEach((message, place) => {
-          index.insertRow.run(row.id, place, message.text, message.offset);
-        });
-      })
-      .immediate();
-  } catch {
-    // A file whose rows cannot be built or stored stays unindexed.
-    unindex(index, path);
-  }
+  const rows = await messageRows(bytes, textOf);
+  const stored =
+    rows &&
+    cache.attempt((db) =>
+      db
+        .transaction(() => {
+          const row = db
+            .query<{ id: number }, [string, number, string, number]>(
+              `INSERT INTO message_files (path, size, mtime_ns, version) VALUES (?, ?, ?, ?)
+               ON CONFLICT (path) DO UPDATE SET
+                 size = excluded.size, mtime_ns = excluded.mtime_ns, version = excluded.version
+               RETURNING id`,
+            )
+            .get(path, stamp.size, stamp.mtimeNs, version);
+          if (!row) throw new Error("file row not returned");
+          removeRows(db, row.id);
+          const insert = db.query<
+            unknown,
+            [id: number, place: number, text: string, offset: number]
+          >(
+            `INSERT INTO messages (rowid, text, line_offset) VALUES (?1 * ${ROWS_PER_FILE} + ?2, ?3, ?4)`,
+          );
+          rows.forEach((message, place) => {
+            insert.run(row.id, place, message.text, message.offset);
+          });
+        })
+        .immediate(),
+    );
+  // A file whose rows cannot be built or stored stays unindexed.
+  if (!stored?.ok) unindex(cache, path);
 }
 
-function unindex(index: Index, path: string): void {
-  try {
-    index.db
+function unindex(cache: CacheHandle, path: string): void {
+  cache.attempt((db) =>
+    db
       .transaction(() => {
-        const row = index.files.all().find((file) => file.path === path);
-        if (row) removeFile(index, row.id);
+        const row = db
+          .query<FileRow, []>(FILES_SQL)
+          .all()
+          .find((file) => file.path === path);
+        if (row) removeFile(db, row.id);
       })
-      .immediate();
-  } catch {
-    // The index only saves time.
-  }
+      .immediate(),
+  );
 }
 
-function removeFile(index: Index, id: number): void {
-  index.removeRows.run(id);
-  index.removeFile.run(id);
+function removeRows(db: Database, id: number): void {
+  db.query(
+    `DELETE FROM messages WHERE rowid >= ?1 * ${ROWS_PER_FILE} AND rowid < (?1 + 1) * ${ROWS_PER_FILE}`,
+  ).run(id);
+}
+
+function removeFile(db: Database, id: number): void {
+  removeRows(db, id);
+  db.query("DELETE FROM message_files WHERE id = ?").run(id);
 }
 
 interface MessageRow {
@@ -325,21 +318,29 @@ interface MessageRow {
   offset: number;
 }
 
-/** The rows of a file's lines, split as `bufferLines` splits them, each with its line's byte offset. */
+/**
+ * The rows of a file's lines, split as `bufferLines` splits them, each with
+ * its line's byte offset; null when `textOf` fails on a line or the file has
+ * more rows than a file's rowid range holds.
+ */
 async function messageRows(
   bytes: Buffer,
   textOf: TextOf,
-): Promise<MessageRow[]> {
+): Promise<MessageRow[] | null> {
   const rows: MessageRow[] = [];
   let offset = 0;
-  for await (const line of bufferLines(bytes)) {
-    const text = textOf(line);
-    if (text !== null) {
-      rows.push({ text: text.replaceAll("\0", "\uFFFD"), offset });
+  try {
+    for await (const line of bufferLines(bytes)) {
+      const text = textOf(line);
+      if (text !== null) {
+        rows.push({ text: text.replaceAll("\0", "\uFFFD"), offset });
+      }
+      // Lines are the stretches between `\n`, and the line's decoded length may differ from its bytes.
+      const newline = bytes.indexOf(0x0a, offset);
+      offset = newline === -1 ? bytes.length : newline + 1;
     }
-    // Lines are the stretches between `\n`, and the line's decoded length may differ from its bytes.
-    const newline = bytes.indexOf(0x0a, offset);
-    offset = newline === -1 ? bytes.length : newline + 1;
+  } catch {
+    return null;
   }
-  return rows;
+  return rows.length > ROWS_PER_FILE ? null : rows;
 }

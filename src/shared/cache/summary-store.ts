@@ -1,9 +1,10 @@
-import type { Database, Statement } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import { from } from "functools";
 import type { SessionSummary } from "../../domain/session";
 import { FILE_READ_CONCURRENCY, isListable } from "../fs";
 import { parseJsonlBytes, readFileBytes } from "../jsonl";
-import { openDatabase, type Stamp, stampOf } from "./cache-db";
+import { type CacheHandle, openCacheDatabase } from "../sqlite";
+import { type Stamp, stampOf } from "./cache-db";
 
 /**
  * Listing session files through a cache. `openSummaryStore` is a SQLite cache of
@@ -120,11 +121,14 @@ interface Row {
   session: string | null;
 }
 
-interface Statements {
-  select: Statement<Row, [string]>;
-  upsert: Statement<unknown, [string, number, string, number, string | null]>;
-  paths: Statement<{ path: string }, []>;
-  remove: Statement<unknown, [string]>;
+function createSummaries(db: Database): void {
+  db.run(`CREATE TABLE IF NOT EXISTS summaries (
+    path TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    mtime_ns TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    session TEXT
+  )`);
 }
 
 /**
@@ -137,7 +141,7 @@ export function openSummaryStore(
   parse: (path: string) => Promise<FileSummary>,
   version: number,
 ): SummaryStore {
-  const cache = openCache(file);
+  const cache = openCacheDatabase(file, createSummaries);
   if (!cache) return { summary: parse, prune: () => {} };
   return {
     async summary(path) {
@@ -154,61 +158,36 @@ export function openSummaryStore(
       return summary;
     },
     prune(paths) {
-      try {
-        const keep = new Set(paths);
-        const stale = cache.paths
+      const keep = new Set(paths);
+      // The cache only saves time: a failure leaves the rows where they are.
+      cache.attempt((db) => {
+        const stale = db
+          .query<{ path: string }, []>("SELECT path FROM summaries")
           .all()
           .map((row) => row.path)
           .filter((path) => !keep.has(path));
-        cache.db.transaction(() => {
-          for (const path of stale) cache.remove.run(path);
+        const remove = db.query("DELETE FROM summaries WHERE path = ?");
+        db.transaction(() => {
+          for (const path of stale) remove.run(path);
         })();
-      } catch {
-        // The cache only saves time.
-      }
+      });
     },
   };
 }
 
-interface Cache extends Statements {
-  db: Database;
-}
-
-function openCache(file: string): Cache | null {
-  try {
-    const db = openDatabase(file);
-    db.run(`CREATE TABLE IF NOT EXISTS summaries (
-      path TEXT PRIMARY KEY,
-      size INTEGER NOT NULL,
-      mtime_ns TEXT NOT NULL,
-      version INTEGER NOT NULL,
-      session TEXT
-    )`);
-    return {
-      db,
-      select: db.query(
-        "SELECT size, mtime_ns, version, session FROM summaries WHERE path = ?",
-      ),
-      upsert: db.query(
-        "INSERT OR REPLACE INTO summaries (path, size, mtime_ns, version, session) VALUES (?, ?, ?, ?, ?)",
-      ),
-      paths: db.query("SELECT path FROM summaries"),
-      remove: db.query("DELETE FROM summaries WHERE path = ?"),
-    };
-  } catch {
-    return null;
-  }
-}
-
 /** The row's summary if it was written for this file as it is now and under this version. */
 function readRow(
-  cache: Cache,
+  cache: CacheHandle,
   path: string,
   stamp: Stamp,
   version: number,
 ): FileSummary | null {
-  try {
-    const row = cache.select.get(path);
+  const read = cache.attempt((db): FileSummary | null => {
+    const row = db
+      .query<Row, [string]>(
+        "SELECT size, mtime_ns, version, session FROM summaries WHERE path = ?",
+      )
+      .get(path);
     if (
       !row ||
       row.version !== version ||
@@ -219,27 +198,29 @@ function readRow(
     }
     if (row.session === null) return { kind: "no-session" };
     return { kind: "session", session: JSON.parse(row.session) };
-  } catch {
-    return null;
-  }
+  });
+  return read.ok ? read.value : null;
 }
 
 function writeRow(
-  cache: Cache,
+  cache: CacheHandle,
   path: string,
   stamp: Stamp,
   version: number,
   summary: Exclude<FileSummary, { kind: "unreadable" }>,
 ): void {
-  try {
-    cache.upsert.run(
-      path,
-      stamp.size,
-      stamp.mtimeNs,
-      version,
-      summary.kind === "session" ? JSON.stringify(summary.session) : null,
-    );
-  } catch {
-    // The cache only saves time.
-  }
+  // The cache only saves time: a failed write leaves the file to be parsed next time.
+  cache.attempt((db) =>
+    db
+      .query(
+        "INSERT OR REPLACE INTO summaries (path, size, mtime_ns, version, session) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(
+        path,
+        stamp.size,
+        stamp.mtimeNs,
+        version,
+        summary.kind === "session" ? JSON.stringify(summary.session) : null,
+      ),
+  );
 }
