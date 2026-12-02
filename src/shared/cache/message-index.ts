@@ -1,29 +1,35 @@
 import type { Database, Statement } from "bun:sqlite";
 import { from } from "functools";
 import type { ParsedSearchTerm } from "../../domain/search";
-import { FILE_READ_CONCURRENCY } from "../../shared/fs";
-import { bufferLines, readFileBytes } from "../../shared/jsonl";
+import { FILE_READ_CONCURRENCY } from "../fs";
+import { bufferLines, readFileBytes } from "../jsonl";
 import { openDatabase, type Stamp, stampOf } from "./cache-db";
 
 /**
- * A trigram index, in the cache file, of the text of the lines of Claude
+ * A trigram index, in the cache file, of the text of the lines of a source's
  * session files: one row per line that has any, holding the line's byte offset
  * and the strings search tests in it joined by `\n`. A row's text is what
- * `textOf` gives for the line.
+ * `textOf` gives for the line. A cache file serves one source: `refresh`
+ * drops the rows of every path not given, so two sources sharing a file would
+ * each drop the other's.
  *
  * Property: for a term of ASCII characters, over records of the shapes the
- * code declares, each file's hit, role and preview, found through the index,
- * are the ones a scan of the file gives (`searchClaudeSessions`).
+ * source declares, each file's hit, role and preview, found through the index,
+ * are the ones a scan of the file gives.
  *
  * 1. Candidates are a superset: the index holds the strings search tests
- *    (`searchedStrings`) and nothing else; NUL, where `LIKE` stops reading, is
+ *    (`textOf` must give every one of them, or a match is dropped silently)
+ *    and nothing else; NUL, where `LIKE` stops reading, is
  *    stored as U+FFFD, which no ASCII term contains; and `LIKE` folds ASCII
  *    case. So every record that matches an ASCII term, without folding a
  *    non-ASCII character into ASCII, is a row `candidates` gives.
  * 2. Same pick: the candidate lines, split as `bufferLines` splits them, go
  *    through the scan's own pick in file order, and every line the scan could
- *    pick is a candidate (rule 1). A line the prefilter accepts means its file
- *    passes too, so skipping the file prefilter changes nothing.
+ *    pick is a candidate (rule 1). The pick keeps its per-line prefilter: it
+ *    reads a line's JSON, so it rejects a term written escaped that the
+ *    decoded text would accept, and the index must not change that. A line the
+ *    prefilter accepts means its file passes too, so skipping the file
+ *    prefilter changes nothing.
  * 3. Checked stamp: a file is answered from its rows only when their stored
  *    version is this build's and their stored size and mtime equal a stat
  *    taken after the candidate lines were read; with the stamp rule of
@@ -35,7 +41,9 @@ import { openDatabase, type Stamp, stampOf } from "./cache-db";
  * non-ASCII character into ASCII (the Kelvin sign); a byte-order mark inside a
  * file, which `bufferLines` keeps and a line read alone drops; records whose
  * fields are not the declared types, on which a scan throws; and, as in
- * `summary-store.ts`, a change that keeps size and mtime.
+ * `summary-store.ts`, a change that keeps size and mtime. Like it, the
+ * index needs a source whose files are rewritten to change their size or
+ * nanosecond mtime when they are.
  *
  * Rows live in `messages`, an FTS5 table with `detail=none`, which keeps the
  * index at about 1.7 times the size of the text (`detail=full` made it 4.5
@@ -55,7 +63,7 @@ export interface IndexedFile extends Stamp {
 }
 
 export interface MessageIndex {
-  /** Indexes every file whose rows are missing or were built from another size, mtime or version, and drops the rows of every path not given. Never throws. */
+  /** Indexes every file whose rows are missing or were built from another size, mtime or version, and drops the rows of every path not given; a cache file serves one source, or each would drop the other's rows. Never throws. */
   refresh(paths: readonly string[]): Promise<void>;
   /**
    * In one read, every indexed file's stamp and the offsets of its rows that
@@ -64,7 +72,7 @@ export interface MessageIndex {
   candidates(term: ParsedSearchTerm): ReadonlyMap<string, IndexedFile> | null;
 }
 
-/** The text to index for one line of a file, or null when the line has none. */
+/** The text to index for one line of a file, or null when the line has none. It must give every string the source's pick tests, or a match is dropped silently. */
 export type TextOf = (line: string) => string | null;
 
 /** Whether the index can answer for `term`: `LIKE` folds ASCII case only, so any other character may match what it cannot find. */

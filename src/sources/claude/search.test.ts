@@ -13,6 +13,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseTerm } from "../../domain/search";
+import {
+  type MessageIndex,
+  openMessageIndex,
+} from "../../shared/cache/message-index";
+import type { SummaryStore } from "../../shared/cache/summary-store";
 import { claudeHistory, historySeeds } from "./generated-history";
 import {
   createClaudeSource,
@@ -22,8 +27,6 @@ import {
   searchClaudeSessions,
   searchedText,
 } from "./index";
-import { type MessageIndex, openMessageIndex } from "./message-index";
-import type { SummaryStore } from "./summary-store";
 
 /** A store that parses every file, so that searching depends on nothing but the files and the index. */
 const scanStore: SummaryStore = {

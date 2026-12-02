@@ -3,20 +3,26 @@ import type { SessionSummary } from "../../domain/session";
 import { openDatabase, type Stamp, stampOf } from "./cache-db";
 
 /**
- * A SQLite cache of what parsing a Claude session file gives, one row per file.
+ * A SQLite cache of what `parse` gives for a session file, one row per file. A
+ * cache file serves one source: `prune` deletes the rows of every path not
+ * given, so two sources sharing a file would each delete the other's.
  *
  * Property: a summary served from a row is the summary of the file as it is
  * now, whenever the file's size and mtime and the code's version equal the row's.
  *
  * 1. File only: a row holds only what comes from the file's bytes. The project
  *    directory depends on `HOME` and on which directories exist, so it is
- *    computed when a row is read, never stored.
+ *    computed when a row is read, never stored. `parse` must therefore give
+ *    facts without `projectDir`: `SessionFacts` does not reject one, and a
+ *    `projectDir` given would be stored.
  * 2. Stamp before a successful read: a row is written only from a read that
- *    succeeded after its size and mtime were taken, with mtime in nanoseconds
- *    (a millisecond double cannot tell writes ~244 ns apart). The stamp is
- *    never newer than the content parsed, and any later change moves it:
- *    Claude Code only appends, and a rewrite updates mtime. Statting after the
- *    read could store the size of an appended file against older content.
+ *    succeeded (never for `unreadable`) after its size and mtime were taken,
+ *    with mtime in nanoseconds (a millisecond double cannot tell writes ~244 ns
+ *    apart). The stamp is never newer than the content parsed, and any later
+ *    change moves it, provided the source's files change their size or
+ *    nanosecond mtime whenever they are appended to or rewritten. Statting
+ *    after the read could store the size of an appended file against older
+ *    content.
  * 3. Version per row: each row carries the cache version, bumped whenever what
  *    parsing gives changes, so a row written under another version, even by a
  *    run at the same time, is parsed again.
@@ -38,7 +44,7 @@ export type FileSummary =
 export interface SummaryStore {
   /** The summary of the file as it is now, parsing it only when its row is missing or stale. */
   summary(path: string): Promise<FileSummary>;
-  /** Deletes the rows of every path not given. */
+  /** Deletes the rows of every path not given. A cache file serves one source: another source's rows in it would be deleted. */
   prune(paths: readonly string[]): void;
 }
 

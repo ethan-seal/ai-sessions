@@ -11,9 +11,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseTerm } from "../../domain/search";
+import {
+  indexCanAnswer,
+  openMessageIndex,
+} from "../../shared/cache/message-index";
 import { claudeHistory, historySeeds } from "./generated-history";
 import { getClaudeJsonlPaths, searchedText } from "./index";
-import { indexCanAnswer, openMessageIndex } from "./message-index";
 
 interface DumpedRow {
   path: string;

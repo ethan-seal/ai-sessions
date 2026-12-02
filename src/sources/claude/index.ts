@@ -15,6 +15,18 @@ import {
 } from "../../domain/search";
 import type { SessionSummary } from "../../domain/session";
 import type { Transcript, TranscriptEntry } from "../../domain/transcript";
+import { stampOf } from "../../shared/cache/cache-db";
+import {
+  type IndexedFile,
+  indexCanAnswer,
+  type MessageIndex,
+  openMessageIndex,
+} from "../../shared/cache/message-index";
+import {
+  type FileSummary,
+  openSummaryStore,
+  type SummaryStore,
+} from "../../shared/cache/summary-store";
 import {
   FILE_READ_CONCURRENCY,
   isDirectory,
@@ -31,18 +43,6 @@ import {
 import { isMetaOrCommand, singleLine } from "../../shared/messages";
 import { HOME, SESSION_CACHE_FILE, tildify } from "../../shared/paths";
 import type { SessionSource } from "../session-source";
-import { stampOf } from "./cache-db";
-import {
-  type IndexedFile,
-  indexCanAnswer,
-  type MessageIndex,
-  openMessageIndex,
-} from "./message-index";
-import {
-  type FileSummary,
-  openSummaryStore,
-  type SummaryStore,
-} from "./summary-store";
 
 const CLAUDE_DIR = join(HOME, ".claude", "projects");
 const SKILL_EVAL_COMMAND = /-skill-[0-9a-f]{8}$/;
