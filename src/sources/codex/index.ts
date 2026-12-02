@@ -11,6 +11,7 @@ import {
 } from "../../domain/search";
 import type { SessionSummary } from "../../domain/session";
 import type { Transcript, TranscriptEntry } from "../../domain/transcript";
+import type { SessionFacts } from "../../shared/cache/summary-store";
 import {
   FILE_READ_CONCURRENCY,
   isDirectory,
@@ -94,7 +95,8 @@ export async function discoverCodexSessions(
 
   return from(await getCodexRolloutPaths(sessionsDir))
     .mapConcurrent(parseCodexSession, { limit: FILE_READ_CONCURRENCY })
-    .filter((session): session is SessionSummary => session !== null)
+    .filter((session): session is SessionFacts => session !== null)
+    .map(withProjectDir)
     .toArray();
 }
 
@@ -118,7 +120,7 @@ export async function searchCodexSessions(
         if (!hit) return null;
 
         const session =
-          sessions.get(filePath) ?? (await parseCodexSession(filePath));
+          sessions.get(filePath) ?? (await readCodexSession(filePath));
         if (!session) return null;
 
         const matchedText = singleLine(hit.text);
@@ -253,9 +255,32 @@ export async function getCodexRolloutPaths(
   return walk(sessionsDir);
 }
 
-async function parseCodexSession(
+/** Where a Codex session's project is: its `cwd`, else the directory its file is in. It depends on `HOME`, so it is not part of parsing a file. */
+function codexProjectDir(cwd: string, filePath: string): string {
+  return tildify(cwd || dirname(filePath));
+}
+
+function withProjectDir(session: SessionFacts): SessionSummary {
+  const { id, source, cwd, ...rest } = session;
+  return {
+    id,
+    source,
+    projectDir: codexProjectDir(cwd, session.backingRef),
+    cwd,
+    ...rest,
+  };
+}
+
+async function readCodexSession(
   filePath: string,
 ): Promise<SessionSummary | null> {
+  const facts = await parseCodexSession(filePath);
+  return facts && withProjectDir(facts);
+}
+
+async function parseCodexSession(
+  filePath: string,
+): Promise<SessionFacts | null> {
   const records = await readCodexRecords(filePath);
   const meta = records
     .filter((record) => record.type === "session_meta" && record.payload)
@@ -277,7 +302,6 @@ async function parseCodexSession(
   return {
     id: sessionId,
     source: "codex",
-    projectDir: cwd ? tildify(cwd) : tildify(dirname(filePath)),
     cwd,
     title: "",
     firstMessage,
