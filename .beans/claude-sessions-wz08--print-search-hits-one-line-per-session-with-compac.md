@@ -5,7 +5,7 @@ status: draft
 type: feature
 priority: normal
 created_at: 2026-12-01T21:38:20Z
-updated_at: 2026-12-01T21:56:29Z
+updated_at: 2026-12-02T00:12:10Z
 parent: claude-sessions-nrli
 blocked_by:
     - claude-sessions-6y69
@@ -13,6 +13,7 @@ blocked_by:
     - claude-sessions-ui54
     - claude-sessions-e6uv
     - claude-sessions-qgv7
+    - claude-sessions-he75
 ---
 
 ## Review
