@@ -1,13 +1,13 @@
 ---
 # claude-sessions-gk27
 title: Share the cached discovery loop and file parsing between sources
-status: todo
+status: completed
 type: task
 priority: normal
 tags:
     - refactor
 created_at: 2026-12-01T21:18:32Z
-updated_at: 2026-12-02T20:51:50Z
+updated_at: 2026-12-02T21:27:25Z
 parent: claude-sessions-rcbm
 blocked_by:
     - claude-sessions-6e2d
