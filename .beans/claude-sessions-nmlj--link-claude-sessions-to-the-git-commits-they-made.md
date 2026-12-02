@@ -5,7 +5,7 @@ status: draft
 type: feature
 priority: normal
 created_at: 2026-12-01T21:39:17Z
-updated_at: 2026-12-02T00:32:43Z
+updated_at: 2026-12-02T00:33:13Z
 parent: claude-sessions-zefk
 blocked_by:
     - claude-sessions-1rs3
@@ -16,7 +16,6 @@ blocked_by:
 ## Review
 
 **Decision: `show` lists the git commits a Claude session made, `list` marks sessions that made some, and a new `commits <sha>` command names the session behind a commit.**
-- A link from git history back to the conversation that wrote the change.
 - Commits are found in the `git commit` commands Claude ran, in the session or its subagents, when git printed the commit id; Claude Code only.
 - Nothing else about `list`, `show` or `search` changes.
 
@@ -27,11 +26,11 @@ blocked_by:
 | `commits 6a758ce`, a full SHA or a prefix of 7 to 40 hex characters | Each session that made it, as `list` prints it (with the suffix), then its commit line; none: `No session made commit 6a758ce`, exit 1 |
 | `commits abc`, or anything that is not 7 to 40 hex characters | `Error: give 7 to 40 hex characters of a commit id.`, exit 1 |
 
-**Breaks or can't be undone:** the first run after upgrading reads every session and subagent file once and prints `Indexing session history…`; the Claude cache file grows slightly. Deleting the cache directory is safe.
+**Breaks or can't be undone:** nothing; the first run after upgrading reads every session and subagent file once and prints `Indexing session history…`.
 
 **Not in this bean:** omp and Codex (claude-sessions-kuzt); OpenCode (claude-sessions-mnf1); checking the SHA still exists in the repository; the files a session edited (claude-sessions-l8mo).
 
-**My choices, unconfirmed:** the name `commits`; the SHA is the abbreviation git printed, and a query matches when either it or the stored SHA starts with the other; a commit counts when the output holds the header, or a line `<sha> <subject>` whose subject is the call's `-m` first line (what `git commit -q && git log --oneline -1` prints), so a heredoc message under `-q` is not recorded; the folder is the assistant record's `cwd`, or the target of a `cd <dir>` or `git -C <dir>` in the command; a source whose `commits()` fails is left out, as discovery does.
+**My choices, unconfirmed:** the name `commits`; the SHA is the abbreviation git printed, and a query matches when either it or the stored SHA starts with the other; a commit counts when the output holds the header, or a line `<sha> <subject>` whose subject is the call's `-m` first line (what `git commit -q && git log --oneline -1` prints), so a heredoc message under `-q` is not recorded; the folder is the assistant record's `cwd`, or the target of a `cd <dir>` or `git -C <dir>` in the command.
 
 **Background**: Claude Code writes a `git commit` as a `Bash` `tool_use` block, with an `id`, in an assistant record that carries `cwd`; the output comes in a `tool_result` of a later record with the same `tool_use_id`. Without `-q` it holds a header `[<branch> <sha>] <subject>`; with `-q` the call often ends in `git log --oneline -1`, whose line is `<sha> <subject>` [E3]. The Claude record types declare neither `id` nor `tool_use_id`, and no code looks for `git commit` [E2]. The summary store keeps one stamped row per session file, built from that file alone, and `discoverClaudeSessions` prunes every row whose path is not a session file [E1].
 
