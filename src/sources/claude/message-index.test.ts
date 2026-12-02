@@ -15,7 +15,8 @@ import {
   indexCanAnswer,
   openMessageIndex,
 } from "../../shared/cache/message-index";
-import { claudeHistory, historySeeds } from "./generated-history";
+import { historySeeds } from "../../shared/generated-history";
+import { claudeHistory } from "./generated-history";
 import { getClaudeJsonlPaths, searchedText } from "./index";
 
 interface DumpedRow {

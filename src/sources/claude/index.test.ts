@@ -17,10 +17,10 @@ import {
   parseTerm,
 } from "../../domain/search";
 import {
-  claudeHistory,
   type HistoryState,
   historySeeds,
-} from "./generated-history";
+} from "../../shared/generated-history";
+import { claudeHistory } from "./generated-history";
 import {
   createClaudeSource,
   matchRoleInRecord,

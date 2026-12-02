@@ -2,17 +2,25 @@ import {
   appendFileSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   rmdirSync,
-  rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import type { SearchMatchRole } from "../../domain/search";
 import type { SessionSummary } from "../../domain/session";
+import {
+  generatedHistory,
+  type HistoryState,
+  type HistoryWorld,
+  newPlanter,
+  newTimestamp,
+  newUuid,
+  type Planter,
+  type Rng,
+  type StepRunner,
+  type WordRole,
+} from "../../shared/generated-history";
 import { HOME, tildify } from "../../shared/paths";
 
 /**
@@ -22,22 +30,6 @@ import { HOME, tildify } from "../../shared/paths";
  * discovery and search should now give. The expectations come from the
  * records this module wrote, never from the Claude source.
  */
-
-/** A word planted in one string of a record, and the role search gives it. */
-export interface PlantedWord {
-  readonly word: string;
-  readonly role: Extract<SearchMatchRole, "user" | "assistant" | "tool">;
-  readonly session: SessionSummary;
-}
-
-/** What discovery and search should give once a step has been applied. */
-export interface HistoryState {
-  readonly description: string;
-  /** The sessions discovery should return, sorted by `backingRef`. */
-  readonly sessions: SessionSummary[];
-  /** Words of the discovered sessions; searching one returns only its session. */
-  readonly words: readonly PlantedWord[];
-}
 
 export interface ClaudeHistory {
   readonly projectsDir: string;
@@ -49,32 +41,20 @@ export interface ClaudeHistory {
 
 const DEFAULT_STEP_COUNT = 30;
 
-/** `SEED=<n>` replays one generated history. */
-export function historySeeds(): number[] {
-  const seed = process.env.SEED;
-  if (seed === undefined) return Array.from({ length: 12 }, (_, i) => i + 1);
-  if (!/^\d+$/.test(seed)) throw new Error(`SEED must be an integer: ${seed}`);
-  return [Number(seed)];
-}
-
 /** The directory a session without `cwd` is filed under: `<root>/a-b`, never `<root>/a`. */
 const HYPHENATED_DIR = "a-b";
 const SPLIT_DIR = join("a", "b");
 
-/** Rough shares of each kind of change; kinds that do not apply are skipped. */
-const STEP_WEIGHTS = {
-  addSession: 4,
-  appendRecords: 3,
-  deleteFile: 2,
-  rewriteSameSize: 2,
-  addFileWithoutPrompt: 2,
-  addSessionWithoutCwd: 3,
-  toggleProjectDir: 2,
-} as const;
-
-type StepKind = keyof typeof STEP_WEIGHTS;
-
-type WordRole = PlantedWord["role"];
+/** Rough shares of each kind of change, in the order they are drawn; kinds that do not apply are skipped. */
+const STEP_RUNNERS: readonly (readonly [StepRunner<World>, number])[] = [
+  [addSession, 4],
+  [appendRecords, 3],
+  [deleteFile, 2],
+  [rewriteSameSize, 2],
+  [addFileWithoutPrompt, 2],
+  [addSessionWithoutCwd, 3],
+  [toggleProjectDir, 2],
+];
 
 interface SubBlockSpec {
   readonly type: "text" | "image" | "tool_reference";
@@ -154,74 +134,11 @@ const PHRASES = [
 
 const TOOL_NAMES = ["Bash", "Read", "Edit", "Grep", "mcp__server__tool"];
 
-class Rng {
-  private state: number;
-
-  constructor(seed: number) {
-    this.state = seed >>> 0;
-  }
-
-  /** mulberry32: a float in [0, 1). */
-  next(): number {
-    this.state = (this.state + 0x6d2b79f5) >>> 0;
-    let t = this.state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
-  }
-
-  int(bound: number): number {
-    return Math.floor(this.next() * bound);
-  }
-
-  chance(probability: number): boolean {
-    return this.next() < probability;
-  }
-
-  pick<T>(items: readonly T[]): T {
-    const item = items[this.int(items.length)];
-    if (item === undefined) throw new Error("pick from an empty list");
-    return item;
-  }
-
-  weighted<T>(items: readonly (readonly [T, number])[]): T {
-    const total = items.reduce((sum, [, weight]) => sum + weight, 0);
-    let roll = this.next() * total;
-    for (const [item, weight] of items) {
-      roll -= weight;
-      if (roll < 0) return item;
-    }
-    return this.pick(items)[0];
-  }
-
-  letters(length: number): string {
-    return Array.from({ length }, () =>
-      String.fromCharCode(97 + this.int(26)),
-    ).join("");
-  }
-
-  hex(length: number): string {
-    return Array.from({ length }, () => this.int(16).toString(16)).join("");
-  }
-}
-
-interface World {
-  readonly rng: Rng;
-  readonly root: string;
+interface World extends HistoryWorld<FileSpec> {
   readonly projectsDir: string;
-  readonly files: FileSpec[];
   /** Whether `<root>/a-b` exists. */
   hyphenatedDirExists: boolean;
-  readonly usedIds: Set<string>;
-  readonly usedWords: Set<string>;
   nextCwd: number;
-}
-
-/** Plants at most one word in the strings of the record being built. */
-interface Planter {
-  /** Returns `text`, with the word attached if this call is where it goes. */
-  plant(text: string, role: WordRole, separator?: string): string;
-  readonly planted: { word: string; role: WordRole }[];
 }
 
 /**
@@ -232,82 +149,27 @@ export function claudeHistory(
   seed: number,
   stepCount = DEFAULT_STEP_COUNT,
 ): ClaudeHistory {
-  const root = mkdtempSync(join(tmpdir(), "claude-history-"));
-  try {
-    assertRootDecodes(root);
-    const projectsDir = join(root, "projects");
-    mkdirSync(projectsDir);
-    const world: World = {
-      rng: new Rng(seed),
-      root,
-      projectsDir,
-      files: [],
-      hyphenatedDirExists: false,
-      usedIds: new Set(),
-      usedWords: new Set(),
-      nextCwd: 0,
-    };
-    return {
-      projectsDir,
-      steps: stepsOf(world, stepCount),
-      dispose: () => rmSync(root, { recursive: true, force: true }),
-    };
-  } catch (error) {
-    rmSync(root, { recursive: true, force: true });
-    throw error;
-  }
+  const { world, steps, dispose } = generatedHistory<World, FileSpec>({
+    rootPrefix: "claude-history-",
+    seed,
+    stepCount,
+    setUp(base) {
+      assertRootDecodes(base.root);
+      const projectsDir = join(base.root, "projects");
+      mkdirSync(projectsDir);
+      const world: World = {
+        ...base,
+        projectsDir,
+        hyphenatedDirExists: false,
+        nextCwd: 0,
+      };
+      return { world, expectedSession: (file) => expectedSession(world, file) };
+    },
+    first: addSession,
+    runners: STEP_RUNNERS,
+  });
+  return { projectsDir: world.projectsDir, steps, dispose };
 }
-
-function* stepsOf(
-  world: World,
-  stepCount: number,
-): Generator<() => HistoryState, void, void> {
-  for (let index = 0; index < stepCount; index++) {
-    yield () => applyStep(world, index === 0);
-  }
-}
-
-function applyStep(world: World, first: boolean): HistoryState {
-  const description = first ? addSession(world) : applyRandomChange(world);
-  const sessions = world.files
-    .flatMap((file) => {
-      const session = expectedSession(world, file);
-      return session ? [{ file, session }] : [];
-    })
-    .sort((a, b) => (a.session.backingRef < b.session.backingRef ? -1 : 1));
-  return {
-    description,
-    sessions: sessions.map(({ session }) => session),
-    words: sessions.flatMap(({ file, session }) =>
-      file.records.flatMap((record) =>
-        record.words.map(({ word, role }) => ({ word, role, session })),
-      ),
-    ),
-  };
-}
-
-function applyRandomChange(world: World): string {
-  const kinds = new Map<StepKind, number>(
-    Object.entries(STEP_WEIGHTS) as [StepKind, number][],
-  );
-  while (kinds.size > 0) {
-    const kind = world.rng.weighted([...kinds]);
-    const description = STEP_RUNNERS[kind](world);
-    if (description !== null) return description;
-    kinds.delete(kind);
-  }
-  throw new Error("no change applies");
-}
-
-const STEP_RUNNERS: Record<StepKind, (world: World) => string | null> = {
-  addSession,
-  appendRecords,
-  deleteFile,
-  rewriteSameSize,
-  addFileWithoutPrompt,
-  addSessionWithoutCwd,
-  toggleProjectDir,
-};
 
 function addSession(world: World): string {
   const { rng } = world;
@@ -451,32 +313,6 @@ function newFile(
   return file;
 }
 
-function newUuid(world: World): string {
-  const { rng } = world;
-  while (true) {
-    const id = [8, 4, 4, 4, 12].map((length) => rng.hex(length)).join("-");
-    if (!world.usedIds.has(id)) {
-      world.usedIds.add(id);
-      return id;
-    }
-  }
-}
-
-function newWord(world: World): string {
-  while (true) {
-    const word = world.rng.letters(12);
-    if (!world.usedWords.has(word)) {
-      world.usedWords.add(word);
-      return word;
-    }
-  }
-}
-
-function newTimestamp(rng: Rng): string {
-  const pad = (n: number, width = 2) => String(n).padStart(width, "0");
-  return `2026-${pad(1 + rng.int(12))}-${pad(1 + rng.int(28))}T${pad(rng.int(24))}:${pad(rng.int(60))}:${pad(rng.int(60))}.${pad(rng.int(1000), 3)}Z`;
-}
-
 function buildRecord(
   world: World,
   file: Pick<FileSpec, "id" | "cwd">,
@@ -514,19 +350,6 @@ function recordCwd(
   if (firstInFile) return cwd;
   if (rng.chance(0.4)) return undefined;
   return rng.chance(0.6) ? cwd : `${cwd}/sub${rng.int(10)}`;
-}
-
-function newPlanter(world: World, wanted: boolean): Planter {
-  const planted: { word: string; role: WordRole }[] = [];
-  return {
-    planted,
-    plant(text, role, separator = " ") {
-      if (!wanted || planted.length > 0 || !world.rng.chance(0.4)) return text;
-      const word = newWord(world);
-      planted.push({ word, role });
-      return `${text}${separator}${word}`;
-    },
-  };
 }
 
 function phrase(rng: Rng): string {

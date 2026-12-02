@@ -18,7 +18,8 @@ import {
   openMessageIndex,
 } from "../../shared/cache/message-index";
 import type { SummaryStore } from "../../shared/cache/summary-store";
-import { claudeHistory, historySeeds } from "./generated-history";
+import { historySeeds } from "../../shared/generated-history";
+import { claudeHistory } from "./generated-history";
 import {
   createClaudeSource,
   getClaudeJsonlPaths,
