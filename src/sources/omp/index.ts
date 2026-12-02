@@ -11,9 +11,11 @@ import type { SessionSummary } from "../../domain/session";
 import type { Transcript, TranscriptEntry } from "../../domain/transcript";
 import {
   type FileSummary,
+  openSummaryStore,
   parseSessionFile,
   type SessionFacts,
-  withProjectDir,
+  type SummaryStore,
+  summarizeListed,
 } from "../../shared/cache/summary-store";
 import {
   FILE_READ_CONCURRENCY,
@@ -26,7 +28,7 @@ import {
   readJsonlObjects,
 } from "../../shared/jsonl";
 import { singleLine } from "../../shared/messages";
-import { HOME, tildify, untildify } from "../../shared/paths";
+import { HOME, sourceCacheFile, tildify, untildify } from "../../shared/paths";
 import type { SessionSource } from "../session-source";
 
 /** One line of an omp session file: its `type` and timestamp, with the rest left raw. */
@@ -44,18 +46,30 @@ const OMP_SESSIONS_DIR = join(
   "sessions",
 );
 
-export const ompSource: SessionSource = createOmpSource(OMP_SESSIONS_DIR);
+export const ompSource: SessionSource = createOmpSource(
+  OMP_SESSIONS_DIR,
+  sourceCacheFile("omp"),
+);
 
-/** An omp source over `sessionsDir`, which holds one directory per project, each holding session files. */
-export function createOmpSource(sessionsDir: string): SessionSource {
+/** An omp source over `sessionsDir`, which holds one directory per project, each holding session files. Sessions are summarised through a store in `cacheFile`, opened when first needed. */
+export function createOmpSource(
+  sessionsDir: string,
+  cacheFile: string,
+): SessionSource {
+  let store: SummaryStore | undefined;
+  const summaries = (): SummaryStore => {
+    store ??= openSummaryStore(cacheFile, parseOmpFile, SUMMARY_VERSION);
+    return store;
+  };
   return {
     source: "omp",
     async discoverSessions() {
-      return from(await ompSessionPaths(sessionsDir))
-        .mapConcurrent(parseOmpFile, { limit: FILE_READ_CONCURRENCY })
-        .map((summary) => withProjectDir(summary, ompProjectDir))
-        .flatMap((parse) => (parse.kind === "session" ? [parse.session] : []))
-        .toArray();
+      return summarizeListed(
+        summaries(),
+        sessionsDir,
+        await ompSessionPaths(sessionsDir),
+        ompProjectDir,
+      );
     },
     async search(term) {
       const mayMatch = buildPrefilter(term);
@@ -121,6 +135,15 @@ function withOmpProjectDir(session: SessionFacts): SessionSummary {
     projectDir: ompProjectDir(session.cwd, session.backingRef),
   };
 }
+
+/**
+ * The version of what `parseOmpFile` gives. Bump it whenever that changes
+ * (`asOmpRecord`, `summarizeOmpSession`, `ompEntries`, `singleLine`,
+ * `readFileBytes`, `parseJsonlBytes`, anything they call): rows written under
+ * another version are parsed again, and rows written under this one are served
+ * as they are.
+ */
+const SUMMARY_VERSION = 1;
 
 /** What parsing an omp session file gives. Nothing but the file's bytes and path may reach it. */
 export function parseOmpFile(filePath: string): Promise<FileSummary> {
