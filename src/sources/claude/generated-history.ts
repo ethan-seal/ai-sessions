@@ -1,23 +1,26 @@
 import {
-  appendFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
   rmdirSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { SessionSummary } from "../../domain/session";
 import {
+  appendRecords,
+  deleteFile,
   generatedHistory,
+  type HistoryFile,
   type HistoryState,
   type HistoryWorld,
   newPlanter,
   newTimestamp,
   newUuid,
   type Planter,
+  type Prompts,
   type Rng,
+  rewriteSameSize,
   type StepRunner,
   type WordRole,
 } from "../../shared/generated-history";
@@ -48,9 +51,18 @@ const SPLIT_DIR = join("a", "b");
 /** Rough shares of each kind of change, in the order they are drawn; kinds that do not apply are skipped. */
 const STEP_RUNNERS: readonly (readonly [StepRunner<World>, number])[] = [
   [addSession, 4],
-  [appendRecords, 3],
+  [
+    (world) =>
+      appendRecords(
+        world,
+        (file) =>
+          buildRecord(world, file, world.rng.weighted(KIND_WEIGHTS), false),
+        renderRecords,
+      ),
+    3,
+  ],
   [deleteFile, 2],
-  [rewriteSameSize, 2],
+  [(world) => rewriteSameSize(world, PROMPTS), 2],
   [addFileWithoutPrompt, 2],
   [addSessionWithoutCwd, 3],
   [toggleProjectDir, 2],
@@ -85,12 +97,9 @@ interface RecordSpec {
   readonly words: readonly { word: string; role: WordRole }[];
 }
 
-interface FileSpec {
-  readonly path: string;
-  readonly id: string;
+interface FileSpec extends HistoryFile<RecordSpec> {
   /** The working directory the file's records may carry; none for a session without `cwd`. */
   readonly cwd: string | undefined;
-  readonly records: readonly RecordSpec[];
 }
 
 type RecordKind = "prompt" | "blank" | "meta" | "results" | "reply";
@@ -212,59 +221,6 @@ function addFileWithoutPrompt(world: World): string {
   return `add file ${file.id} with no prompt`;
 }
 
-function appendRecords(world: World): string | null {
-  const { rng } = world;
-  if (world.files.length === 0) return null;
-  const index = rng.int(world.files.length);
-  const file = fileAt(world, index);
-  const records = Array.from({ length: 1 + rng.int(4) }, () =>
-    buildRecord(world, file, rng.weighted(KIND_WEIGHTS), false),
-  );
-  appendFileSync(file.path, renderRecords(records));
-  world.files[index] = { ...file, records: [...file.records, ...records] };
-  return `append ${records.length} records to ${file.id}`;
-}
-
-function deleteFile(world: World): string | null {
-  if (world.files.length === 0) return null;
-  const index = world.rng.int(world.files.length);
-  const file = fileAt(world, index);
-  unlinkSync(file.path);
-  world.files.splice(index, 1);
-  return `delete ${file.id}`;
-}
-
-/** Replaces the first prompt with other text of the same encoded length, so the file keeps its size. */
-function rewriteSameSize(world: World): string | null {
-  const { rng } = world;
-  const candidates = world.files.flatMap((file, index) =>
-    file.records.some((record) => promptOf(record) !== null) ? [index] : [],
-  );
-  if (candidates.length === 0) return null;
-  const index = rng.pick(candidates);
-  const file = fileAt(world, index);
-  const promptIndex = file.records.findIndex(
-    (record) => promptOf(record) !== null,
-  );
-  const prompt = file.records[promptIndex];
-  if (!prompt) return null;
-
-  const size = renderedSize(file.records);
-  const withLetters = (length: number): readonly RecordSpec[] =>
-    file.records.map((record, i) =>
-      i === promptIndex ? withPromptText(record, rng.letters(length)) : record,
-    );
-  // Each letter is one byte, so the size is linear in the length.
-  const length = 1 + size - renderedSize(withLetters(1));
-  if (length < 1) return null;
-  const records = withLetters(length);
-  if (renderRecords(records) === renderRecords(file.records)) return null;
-
-  writeFileSync(file.path, renderRecords(records));
-  world.files[index] = { ...file, records };
-  return `rewrite ${file.id} keeping its size of ${size} bytes`;
-}
-
 function toggleProjectDir(world: World): string {
   const dir = join(world.root, HYPHENATED_DIR);
   if (world.hyphenatedDirExists) {
@@ -274,12 +230,6 @@ function toggleProjectDir(world: World): string {
   }
   world.hyphenatedDirExists = !world.hyphenatedDirExists;
   return `${world.hyphenatedDirExists ? "create" : "remove"} ${dir}`;
-}
-
-function fileAt(world: World, index: number): FileSpec {
-  const file = world.files[index];
-  if (!file) throw new Error(`no file at ${index}`);
-  return file;
 }
 
 function newCwd(world: World): string {
@@ -463,9 +413,11 @@ function renderRecords(records: readonly RecordSpec[]): string {
   return records.map((record) => `${renderRecord(record)}\n`).join("");
 }
 
-function renderedSize(records: readonly RecordSpec[]): number {
-  return Buffer.byteLength(renderRecords(records));
-}
+const PROMPTS: Prompts<RecordSpec> = {
+  textOf: promptOf,
+  withText: withPromptText,
+  render: renderRecords,
+};
 
 /** The text a record offers as a prompt: the user's own non-blank text, on one line. */
 function promptOf(record: RecordSpec): string | null {

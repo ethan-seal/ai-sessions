@@ -17,6 +17,7 @@ import {
   parseTerm,
 } from "../../domain/search";
 import {
+  byBackingRef,
   type HistoryState,
   historySeeds,
 } from "../../shared/generated-history";
@@ -170,10 +171,6 @@ test("a cache path that cannot be a database gives the full-parse result", async
   });
 });
 
-function byPath(a: { backingRef: string }, b: { backingRef: string }): number {
-  return a.backingRef < b.backingRef ? -1 : 1;
-}
-
 for (const seed of historySeeds()) {
   test(`discovery equals the generated history after every step (SEED=${seed})`, async () => {
     const cacheDir = mkdtempSync(join(tmpdir(), "claude-cache-"));
@@ -183,7 +180,7 @@ for (const seed of historySeeds()) {
       const source = createClaudeSource(history.projectsDir, cacheFile);
       for (const step of history.steps) {
         const state = step();
-        const found = [...(await source.discoverSessions())].sort(byPath);
+        const found = [...(await source.discoverSessions())].sort(byBackingRef);
         expect({ step: state.description, sessions: found }).toEqual({
           step: state.description,
           sessions: state.sessions,

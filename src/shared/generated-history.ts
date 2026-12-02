@@ -1,4 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdtempSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SearchMatchRole } from "../domain/search";
@@ -88,11 +94,17 @@ export class Rng {
   }
 }
 
-/** A generated file, as far as the driver reads it: the words planted in its records. */
-export interface HistoryFile {
-  readonly records: readonly {
-    readonly words: readonly { word: string; role: WordRole }[];
-  }[];
+/** A generated record, as far as the driver reads it: the words planted in it. */
+export interface HistoryRecord {
+  readonly words: readonly { word: string; role: WordRole }[];
+}
+
+/** A generated file, as far as the driver and the shared steps read it. */
+export interface HistoryFile<R extends HistoryRecord = HistoryRecord> {
+  readonly path: string;
+  /** Names the file in step descriptions; the file's own session id may differ. */
+  readonly id: string;
+  readonly records: readonly R[];
 }
 
 /** What every source's generator keeps while it runs; a source adds its own fields. */
@@ -248,7 +260,7 @@ function stateAfter<W extends HistoryWorld<F>, F extends HistoryFile>(
       const session = expectedSession(file);
       return session ? [{ file, session }] : [];
     })
-    .sort((a, b) => (a.session.backingRef < b.session.backingRef ? -1 : 1));
+    .sort((a, b) => byBackingRef(a.session, b.session));
   return {
     description,
     sessions: sessions.map(({ session }) => session),
@@ -275,4 +287,100 @@ function applyRandomChange<W extends HistoryWorld<HistoryFile>>(
     );
   }
   throw new Error("no change applies");
+}
+
+/** Orders sessions by their `backingRef`, as `stateAfter` does. */
+export function byBackingRef(
+  a: { backingRef: string },
+  b: { backingRef: string },
+): number {
+  return a.backingRef < b.backingRef ? -1 : 1;
+}
+
+export function fileAt<F extends HistoryFile>(
+  world: HistoryWorld<F>,
+  index: number,
+): F {
+  const file = world.files[index];
+  if (!file) throw new Error(`no file at ${index}`);
+  return file;
+}
+
+export function renderedSize<R>(
+  records: readonly R[],
+  render: (records: readonly R[]) => string,
+): number {
+  return Buffer.byteLength(render(records));
+}
+
+/** Appends one to four records to a random file; `newRecord` builds each one. */
+export function appendRecords<
+  R extends HistoryRecord,
+  F extends HistoryFile<R>,
+>(
+  world: HistoryWorld<F>,
+  newRecord: (file: F) => R,
+  render: (records: readonly R[]) => string,
+): string | null {
+  const { rng } = world;
+  if (world.files.length === 0) return null;
+  const index = rng.int(world.files.length);
+  const file = fileAt(world, index);
+  const records = Array.from({ length: 1 + rng.int(4) }, () => newRecord(file));
+  appendFileSync(file.path, render(records));
+  world.files[index] = { ...file, records: [...file.records, ...records] };
+  return `append ${records.length} records to ${file.id}`;
+}
+
+export function deleteFile(world: HistoryWorld<HistoryFile>): string | null {
+  if (world.files.length === 0) return null;
+  const index = world.rng.int(world.files.length);
+  const file = fileAt(world, index);
+  unlinkSync(file.path);
+  world.files.splice(index, 1);
+  return `delete ${file.id}`;
+}
+
+/** How a source reads, replaces and renders the first prompt of a file's records. */
+export interface Prompts<R extends HistoryRecord> {
+  /** The text a record offers as a prompt, or null if it offers none. */
+  textOf(record: R): string | null;
+  /** The record with its prompt text replaced. */
+  withText(record: R, text: string): R;
+  render(records: readonly R[]): string;
+}
+
+/** Replaces the first prompt with other text of the same encoded length, so the file keeps its size. */
+export function rewriteSameSize<
+  R extends HistoryRecord,
+  F extends HistoryFile<R>,
+>(world: HistoryWorld<F>, prompts: Prompts<R>): string | null {
+  const { rng } = world;
+  const { textOf, withText, render } = prompts;
+  const candidates = world.files.flatMap((file, index) =>
+    file.records.some((record) => textOf(record) !== null) ? [index] : [],
+  );
+  if (candidates.length === 0) return null;
+  const index = rng.pick(candidates);
+  const file = fileAt(world, index);
+  const promptIndex = file.records.findIndex(
+    (record) => textOf(record) !== null,
+  );
+  const prompt = file.records[promptIndex];
+  if (!prompt) return null;
+
+  const size = renderedSize(file.records, render);
+  const withLetters = (length: number): readonly R[] =>
+    file.records.map((record, i) =>
+      i === promptIndex ? withText(prompt, rng.letters(length)) : record,
+    );
+  // Each letter is one byte, so the size is linear in the length.
+  const length = 1 + size - renderedSize(withLetters(1), render);
+  if (length < 1) return null;
+  const records = withLetters(length);
+  if (render(records) === render(file.records)) return null;
+
+  writeFileSync(file.path, render(records));
+  world.files[index] = { ...file, records };
+  return `rewrite ${file.id} keeping its size of ${size} bytes`;
 }
