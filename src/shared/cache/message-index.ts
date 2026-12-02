@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { from } from "functools";
-import type { ParsedSearchTerm } from "../../domain/search";
+import type { ParsedSearchTerm, SearchMatchRole } from "../../domain/search";
 import { FILE_READ_CONCURRENCY } from "../fs";
 import { bufferLines, readFileBytes } from "../jsonl";
 import { type CacheHandle, openCacheDatabase } from "../sqlite";
@@ -73,6 +73,12 @@ export interface MessageIndex {
    * `LIKE`-contain the term's text, or null when the index cannot answer.
    */
   candidates(term: ParsedSearchTerm): ReadonlyMap<string, IndexedFile> | null;
+}
+
+/** A string of a record that search tests, and the role a match in it gives. */
+export interface SearchedString {
+  text: string;
+  role: SearchMatchRole;
 }
 
 /** The text to index for one line of a file, or null when the line has none. It must give every string the source's pick tests, or a match is dropped silently. */

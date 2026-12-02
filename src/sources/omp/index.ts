@@ -11,6 +11,7 @@ import type { Transcript, TranscriptEntry } from "../../domain/transcript";
 import {
   type MessageIndex,
   openMessageIndex,
+  type SearchedString,
 } from "../../shared/cache/message-index";
 import { searchFileTree } from "../../shared/cache/search-file-tree";
 import {
@@ -246,12 +247,6 @@ export function ompSearchedText(line: string): string | null {
   if (!record) return null;
   const texts = ompSearchedStrings(record).map(({ text }) => text);
   return texts.length > 0 ? texts.join("\n") : null;
-}
-
-/** A string of a record that search tests, and the role a match in it gives. */
-interface SearchedString {
-  text: string;
-  role: SearchMatchRole;
 }
 
 /**

@@ -13,6 +13,7 @@ import type { Transcript, TranscriptEntry } from "../../domain/transcript";
 import {
   type MessageIndex,
   openMessageIndex,
+  type SearchedString,
 } from "../../shared/cache/message-index";
 import { searchFileTree } from "../../shared/cache/search-file-tree";
 import {
@@ -405,12 +406,6 @@ function extractSearchableText(
 
   const text = parts.join("\n");
   return text.trim() ? { text, role } : null;
-}
-
-/** A string of a record that search tests, and the role a match in it gives. */
-export interface SearchedString {
-  text: string;
-  role: SearchMatchRole;
 }
 
 /**
