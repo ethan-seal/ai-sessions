@@ -41,7 +41,7 @@ import {
   readLinesAt,
 } from "../../shared/jsonl";
 import { isMetaOrCommand, singleLine } from "../../shared/messages";
-import { HOME, SESSION_CACHE_FILE, tildify } from "../../shared/paths";
+import { HOME, sourceCacheFile, tildify } from "../../shared/paths";
 import type { SessionSource } from "../session-source";
 
 const CLAUDE_DIR = join(HOME, ".claude", "projects");
@@ -83,7 +83,7 @@ export function createClaudeSource(
 
 export const claudeSource: SessionSource = createClaudeSource(
   CLAUDE_DIR,
-  SESSION_CACHE_FILE,
+  sourceCacheFile("claude"),
 );
 
 interface TextBlock {

@@ -214,7 +214,7 @@ The tool uses these default paths:
 - **OpenCode database**: `~/.local/share/opencode/opencode.db`
 - **Codex home**: `$CODEX_HOME` or `~/.codex/`
 - **omp sessions**: `$PI_CODING_AGENT_DIR/sessions` or `~/.omp/agent/sessions/`
-- **Claude session cache**: `$XDG_CACHE_HOME/ai-sessions/sessions.sqlite` (`~/.cache/ai-sessions/sessions.sqlite` by default). It saves what `list` shows for each Claude Code session so unchanged session files are not read again. Deleting the `ai-sessions` cache directory is safe; the next run rebuilds it, as slowly as a first run.
+- **Session caches**: one SQLite file per source in `$XDG_CACHE_HOME/ai-sessions/` (`~/.cache/ai-sessions/` by default): `sessions.sqlite` for Claude Code, `<source>.sqlite` for any other source that keeps a cache. The Claude Code cache saves what `list` shows for each Claude Code session so unchanged session files are not read again. Deleting the `ai-sessions` cache directory is safe; the next run rebuilds it, as slowly as a first run.
 - **Pager**: `$PAGER` environment variable (defaults to `less -R`)
 
 ## Requirements
