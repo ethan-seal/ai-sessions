@@ -5,7 +5,7 @@ status: draft
 type: feature
 priority: normal
 created_at: 2026-12-01T21:32:58Z
-updated_at: 2026-12-01T21:56:28Z
+updated_at: 2026-12-02T00:26:54Z
 parent: claude-sessions-dmt8
 blocked_by:
     - claude-sessions-oi4q
@@ -41,7 +41,7 @@ blocked_by:
 
 ### Commit 1: Search every source with a query of one word
 
-`Query` is what a source tests a message against: positive word groups, each a list of alternatives, plus excluded words, each a `ParsedSearchTerm`. `parseQuery(text)` gives, for now, one group of one word; `matchesQuery(text, query)` tests it. `SessionSource.search`, every source's picks, `buildPrefilter`, `candidates` and the preview take a `Query` where they take a term, and call `matchesQuery`. `parseTerm`, `matchesTerm` and `findTermIndex` stay as the word-level primitives. Tests switch from `parseTerm` to `parseQuery` at their call sites. Behaviour unchanged.
+`Query` is what a source tests a message against: positive word groups, each a list of alternatives, plus excluded words, each a `ParsedSearchTerm`. `parseQuery(text)` gives, for now, one group of one word; `matchesQuery(text, query)` tests it. `SessionSource.search`, every source's picks, `buildPrefilter`, `candidates` and the preview take a `Query` where they take a term, and call `matchesQuery`. `parseTerm`, `matchesTerm` and `findTermIndex` stay as the word-level primitives. The query is parsed once: `parseSearchArgs` returns it, and `cmdSearch` passes it to `searchSessions` and `renderSearchResults`, which no longer parse text. Tests switch from `parseTerm` to `parseQuery` at their call sites. Behaviour unchanged.
 
 ### Commit 2: Parse AND, phrase, OR and exclusion, and read them from the command line
 
