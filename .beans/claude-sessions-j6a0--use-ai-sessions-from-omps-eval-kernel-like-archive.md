@@ -5,7 +5,7 @@ status: draft
 type: epic
 priority: normal
 created_at: 2026-12-01T21:28:49Z
-updated_at: 2026-12-01T21:56:43Z
+updated_at: 2026-12-02T00:47:43Z
 ---
 
 ## Review
@@ -24,9 +24,9 @@ updated_at: 2026-12-01T21:56:43Z
 
 ## Subtasks, in order
 
-| Bean | Blocked by | Workable now | Reviewed |
-|---|---|---|---|
-| claude-sessions-qgv7 Run list, search and show through library functions that return records | none | yes | yes |
-| claude-sessions-bu7f Export the library from the ai-sessions package | qgv7 | no | yes |
-| claude-sessions-o26z Expose ai-sessions as a sessions global in omp eval cells | bu7f | no | yes |
-| claude-sessions-x4ft Load the sessions global from omp's config | o26z | no | yes |
+| Bean | Blocked by | Workable now |
+|---|---|---|
+| claude-sessions-qgv7 Run list, search and show through library functions that return records | none | yes |
+| claude-sessions-bu7f Export the library from the ai-sessions package | qgv7 | no |
+| claude-sessions-o26z Expose ai-sessions as a sessions global in omp eval cells | bu7f | no |
+| claude-sessions-x4ft Load the sessions global from omp's config | o26z | no |

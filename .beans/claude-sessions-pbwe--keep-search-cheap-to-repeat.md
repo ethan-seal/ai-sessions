@@ -5,7 +5,7 @@ status: draft
 type: epic
 priority: normal
 created_at: 2026-12-01T21:28:49Z
-updated_at: 2026-12-01T21:56:43Z
+updated_at: 2026-12-02T00:47:43Z
 ---
 
 ## Review
@@ -24,7 +24,7 @@ updated_at: 2026-12-01T21:56:43Z
 
 ## Subtasks, in order
 
-| Bean | Blocked by | Workable now | Reviewed |
-|---|---|---|---|
-| claude-sessions-ggz0 Index only the appended lines of a grown Claude session file | 6e2d | no | yes |
-| claude-sessions-lzrl Print sessions in the same order on every run | qgv7 | no | yes |
+| Bean | Blocked by | Workable now |
+|---|---|---|
+| claude-sessions-ggz0 Index only the appended lines of a grown Claude session file | 6e2d | no |
+| claude-sessions-lzrl Print sessions in the same order on every run | qgv7 | no |
