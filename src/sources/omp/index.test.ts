@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseTerm } from "../../domain/search";
 import { historySeeds } from "../../shared/generated-history";
 import { ompHistory } from "./generated-history";
-import { createOmpSource } from "./index";
+import { createOmpSource, parseOmpFile } from "./index";
 
 const SESSION_ID = "01a20513-39dd-7451-9537-9c80062bf3f9";
 const SUBAGENT_ID = "01a20513-aaaa-7451-9537-9c80062bf3f9";
@@ -174,6 +180,56 @@ test("skips a file without a session record or a user message", async () => {
   );
 
   expect(await createOmpSource(sessionsDir).discoverSessions()).toEqual([]);
+});
+
+async function parseGeneratedFile(content: string, mode = 0o644) {
+  const filePath = join(sessionsDir, "session.jsonl");
+  writeFileSync(filePath, content, { mode });
+  chmodSync(filePath, mode);
+  return await parseOmpFile(filePath);
+}
+
+test.skipIf(process.getuid?.() === 0)(
+  "an unreadable file is not a file with no session",
+  async () => {
+    expect(await parseGeneratedFile("", 0o000)).toEqual({ kind: "unreadable" });
+  },
+);
+
+test("a missing file is unreadable", async () => {
+  expect(await parseOmpFile(join(sessionsDir, "no-such-file.jsonl"))).toEqual({
+    kind: "unreadable",
+  });
+});
+
+test("an empty file has no session", async () => {
+  expect(await parseGeneratedFile("")).toEqual({ kind: "no-session" });
+});
+
+test("a file with records but no user text has no session", async () => {
+  expect(
+    await parseGeneratedFile(
+      jsonl([
+        {
+          type: "session",
+          id: "x",
+          timestamp: "2026-11-22T21:04:35.805Z",
+          cwd: "/work",
+        },
+      ]),
+    ),
+  ).toEqual({ kind: "no-session" });
+});
+
+test("a session file gives its session without a project directory", async () => {
+  const summary = await parseGeneratedFile(jsonl(sessionRecords));
+  expect(summary).toMatchObject({
+    kind: "session",
+    session: { id: SESSION_ID, cwd: "/work/proj" },
+  });
+  expect(summary.kind === "session" && "projectDir" in summary.session).toBe(
+    false,
+  );
 });
 
 test("a missing sessions directory holds no sessions", async () => {

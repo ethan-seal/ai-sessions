@@ -9,7 +9,12 @@ import type {
 import { buildPrefilter, matchesTerm } from "../../domain/search";
 import type { SessionSummary } from "../../domain/session";
 import type { Transcript, TranscriptEntry } from "../../domain/transcript";
-import type { SessionFacts } from "../../shared/cache/summary-store";
+import {
+  type FileSummary,
+  parseSessionFile,
+  type SessionFacts,
+  withProjectDir,
+} from "../../shared/cache/summary-store";
 import {
   FILE_READ_CONCURRENCY,
   isDirectory,
@@ -47,16 +52,9 @@ export function createOmpSource(sessionsDir: string): SessionSource {
     source: "omp",
     async discoverSessions() {
       return from(await ompSessionPaths(sessionsDir))
-        .mapConcurrent(
-          async (filePath) =>
-            summarizeOmpSession(
-              filePath,
-              await readJsonlObjects(filePath, asOmpRecord),
-            ),
-          { limit: FILE_READ_CONCURRENCY },
-        )
-        .filter((session): session is SessionFacts => session !== null)
-        .map(withProjectDir)
+        .mapConcurrent(parseOmpFile, { limit: FILE_READ_CONCURRENCY })
+        .map((summary) => withProjectDir(summary, ompProjectDir))
+        .flatMap((parse) => (parse.kind === "session" ? [parse.session] : []))
         .toArray();
     },
     async search(term) {
@@ -117,15 +115,16 @@ function ompProjectDir(cwd: string, filePath: string): string {
   return tildify(cwd || dirname(filePath));
 }
 
-function withProjectDir(session: SessionFacts): SessionSummary {
-  const { id, source, cwd, ...rest } = session;
+function withOmpProjectDir(session: SessionFacts): SessionSummary {
   return {
-    id,
-    source,
-    projectDir: ompProjectDir(cwd, session.backingRef),
-    cwd,
-    ...rest,
+    ...session,
+    projectDir: ompProjectDir(session.cwd, session.backingRef),
   };
+}
+
+/** What parsing an omp session file gives. Nothing but the file's bytes and path may reach it. */
+export function parseOmpFile(filePath: string): Promise<FileSummary> {
+  return parseSessionFile(filePath, asOmpRecord, summarizeOmpSession);
 }
 
 function summarizeOmpSession(
@@ -175,7 +174,7 @@ function searchOmpRecords(
     .find((entry) => matchesTerm(entry.text, term));
   const facts = summarizeOmpSession(filePath, records);
   if (!hit || !facts) return null;
-  const session = withProjectDir(facts);
+  const session = withOmpProjectDir(facts);
 
   const matchedText = singleLine(hit.text);
   return {
