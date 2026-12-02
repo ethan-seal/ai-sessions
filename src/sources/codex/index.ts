@@ -9,7 +9,12 @@ import {
 } from "../../domain/search";
 import type { SessionSummary } from "../../domain/session";
 import type { Transcript, TranscriptEntry } from "../../domain/transcript";
-import type { SessionFacts } from "../../shared/cache/summary-store";
+import {
+  type FileSummary,
+  parseSessionFile,
+  type SessionFacts,
+  withProjectDir,
+} from "../../shared/cache/summary-store";
 import {
   FILE_READ_CONCURRENCY,
   isDirectory,
@@ -93,9 +98,9 @@ export async function discoverCodexSessions(
   if (dbSessions.length > 0) return dbSessions;
 
   return from(await getCodexRolloutPaths(sessionsDir))
-    .mapConcurrent(parseCodexSession, { limit: FILE_READ_CONCURRENCY })
-    .filter((session): session is SessionFacts => session !== null)
-    .map(withProjectDir)
+    .mapConcurrent(parseCodexFile, { limit: FILE_READ_CONCURRENCY })
+    .map((summary) => withProjectDir(summary, codexProjectDir))
+    .flatMap((parse) => (parse.kind === "session" ? [parse.session] : []))
     .toArray();
 }
 
@@ -250,28 +255,22 @@ function codexProjectDir(cwd: string, filePath: string): string {
   return tildify(cwd || dirname(filePath));
 }
 
-function withProjectDir(session: SessionFacts): SessionSummary {
-  const { id, source, cwd, ...rest } = session;
-  return {
-    id,
-    source,
-    projectDir: codexProjectDir(cwd, session.backingRef),
-    cwd,
-    ...rest,
-  };
-}
-
 async function readCodexSession(
   filePath: string,
 ): Promise<SessionSummary | null> {
-  const facts = await parseCodexSession(filePath);
-  return facts && withProjectDir(facts);
+  const parse = withProjectDir(await parseCodexFile(filePath), codexProjectDir);
+  return parse.kind === "session" ? parse.session : null;
 }
 
-async function parseCodexSession(
+/** What parsing a Codex rollout file gives. Nothing but the file's bytes and path may reach it. */
+export function parseCodexFile(filePath: string): Promise<FileSummary> {
+  return parseSessionFile(filePath, asCodexRecord, parseCodexSession);
+}
+
+function parseCodexSession(
   filePath: string,
-): Promise<SessionFacts | null> {
-  const records = await readCodexRecords(filePath);
+  records: readonly CodexRecord[],
+): SessionFacts | null {
   const meta = records
     .filter((record) => record.type === "session_meta" && record.payload)
     .map((record) => record.payload)

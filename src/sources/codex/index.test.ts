@@ -1,8 +1,87 @@
-import { expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parseTerm } from "../../domain/search";
 import { historySeeds } from "../../shared/generated-history";
 import { codexHistory } from "./generated-history";
-import { createCodexSource } from "./index";
+import { createCodexSource, parseCodexFile } from "./index";
+
+let scratchDir: string;
+
+beforeEach(() => {
+  scratchDir = mkdtempSync(join(tmpdir(), "codex-parse-"));
+});
+
+afterEach(() => {
+  rmSync(scratchDir, { recursive: true, force: true });
+});
+
+function jsonl(records: readonly unknown[]): string {
+  return records.map((record) => `${JSON.stringify(record)}\n`).join("");
+}
+
+async function parseGeneratedFile(content: string, mode = 0o644) {
+  const filePath = join(scratchDir, "rollout-x.jsonl");
+  writeFileSync(filePath, content, { mode });
+  chmodSync(filePath, mode);
+  return await parseCodexFile(filePath);
+}
+
+test.skipIf(process.getuid?.() === 0)(
+  "an unreadable file is not a file with no session",
+  async () => {
+    expect(await parseGeneratedFile("", 0o000)).toEqual({ kind: "unreadable" });
+  },
+);
+
+test("a missing file is unreadable", async () => {
+  expect(await parseCodexFile(join(scratchDir, "no-such-file.jsonl"))).toEqual({
+    kind: "unreadable",
+  });
+});
+
+test("an empty file has no session", async () => {
+  expect(await parseGeneratedFile("")).toEqual({ kind: "no-session" });
+});
+
+test("a file with records but no user text has no session", async () => {
+  expect(
+    await parseGeneratedFile(
+      jsonl([
+        {
+          timestamp: "2026-11-22T21:04:35.805Z",
+          type: "session_meta",
+          payload: { id: "x", cwd: "/work" },
+        },
+      ]),
+    ),
+  ).toEqual({ kind: "no-session" });
+});
+
+test("a rollout file gives its session without a project directory", async () => {
+  const summary = await parseGeneratedFile(
+    jsonl([
+      {
+        timestamp: "2026-11-22T21:04:35.805Z",
+        type: "session_meta",
+        payload: { id: "x", cwd: "/work" },
+      },
+      {
+        timestamp: "2026-11-22T21:04:36.805Z",
+        type: "event_msg",
+        payload: { type: "user_message", message: "Hello there" },
+      },
+    ]),
+  );
+  expect(summary).toMatchObject({
+    kind: "session",
+    session: { id: "x", cwd: "/work", firstMessage: "Hello there" },
+  });
+  expect(summary.kind === "session" && "projectDir" in summary.session).toBe(
+    false,
+  );
+});
 
 function byPath(a: { backingRef: string }, b: { backingRef: string }): number {
   return a.backingRef < b.backingRef ? -1 : 1;
