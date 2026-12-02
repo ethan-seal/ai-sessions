@@ -3,17 +3,18 @@
 title: Collapse resumed and forked sessions into one family in list and search
 status: draft
 type: feature
+priority: normal
 created_at: 2026-12-01T21:44:15Z
-updated_at: 2026-12-01T21:44:15Z
+updated_at: 2026-12-02T00:40:32Z
 parent: claude-sessions-zefk
+blocked_by:
+    - claude-sessions-qgv7
 ---
 
 ## Review
 
 **Decision: `list` and `search` show a resumed or forked session and its related sessions as one entry, the newest; `--no-collapse` shows each.**
-- Duplicate collapse: sessions that repeat the same leading turns, or that name another as their parent, are one family.
-- Claude Code families share a message record; omp families follow the fork's parent link. Codex and OpenCode forks are subagent threads that repeat nothing [E3], so they are not collapsed.
-- `show` and `resume` still take the id of any member.
+- A resumed Claude Code session that starts by repeating an earlier session's messages joins that session's family. An omp fork joins the session it was forked from. Codex and OpenCode forks are helper sessions that start fresh, so they stay separate [E3].
 
 | Situation | What you'll see |
 |---|---|
@@ -24,14 +25,14 @@ parent: claude-sessions-zefk
 
 **Breaks or can't be undone:** nothing stored beyond one more field in each cached summary; `list` and `search` print fewer rows, and counts change. The first run parses every session file again.
 
-**Not in this bean:** a continuation of a Claude session, whose first message names the earlier id and which repeats nothing (Resumed Claude sessions are listed under the id of the session they continue); the order and cap of results, where collapsing comes first (Limit search results with --limit and list them newest first).
+**Not in this bean:** a continuation of a Claude session, whose first message names the earlier id and which repeats nothing (Resumed Claude sessions are listed under the id of the session they continue); the order and cap of results, where collapsing comes first (claude-sessions-s5wo, claude-sessions-lbln).
 
-**My choices, unconfirmed:** collapsed by default; the newest member is the one with the latest activity; related sessions are named by their first 8 characters; a Claude family is the files that share a record, and an omp family chains `parentSession` links through sessions present.
+**My choices, unconfirmed:** collapsed by default; the newest member is the one with the latest activity; related sessions are named by their first 8 characters; an omp family chains `parentSession` links only through sessions present.
 
 **Terms:**
 - Family: sessions that share a leading record or whose parent link names another of them. Code: `familyOf`.
 
-**Background**: Resuming a Claude Code session can write a new file that holds the earlier records again, with the same `uuid`s; 5 pairs of the 6442 files do, and omp's `parentSession` names the parent of 3 of 102 sessions, whose first 221, 311 and 17 messages equal the parent's [E3]. `SessionSummary` holds neither a record id nor a parent [E1][E2], so `list` and `search` print each file as a session of its own.
+**Background**: Resuming a Claude Code session can write a new file that holds the earlier records again, with the same `uuid`s; 5 pairs of the 6442 files do, and omp's `parentSession` names the parent of 3 of 102 sessions, whose first 221, 311 and 17 messages equal the parent's [E3]. `SessionSummary` holds neither a record id nor a parent [E1][E2], so `list` and `search` print each file as a session of its own. After the library bean (claude-sessions-qgv7), the filters both commands share live in one library function, and `show` and `resume` read discovery, not that function.
 
 ## The edit
 
@@ -41,7 +42,7 @@ A Claude summary holds the `uuid` of the file's first user or assistant record; 
 
 ### Commit 2: Collapse families in `list` and `search`
 
-`familyOf(sessions)` returns each session's family as the sessions that share a Claude key or are chained by omp parents, newest member first; a session with neither is a family of one. `list` and `search` replace a family's rows with the newest one, matching members for `search`, and print the suffix and the `also in` line of the table. `--no-collapse` is parsed into both commands. `help.ts` and the user docs list it.
+`familyOf(sessions)` returns each session's family as the sessions that share a Claude key or are chained by omp parents, newest member first; a session with neither is a family of one. Collapsing is a library option, on by default, applied straight after the shared filters and before any order or cap; it replaces a family's records with the newest one, matching members for `search`, and the commands print the suffix and the `also in` line of the table. `--no-collapse` is parsed once, in the flag branch `list` and `search` share. `help.ts` and `claude-skill/SKILL.md` list it. This needs no separate filter-sharing commit: the library already holds the shared filters.
 
 ## Verify
 
@@ -68,7 +69,7 @@ A Claude summary holds the `uuid` of the file's first user or assistant record; 
 ## Do not
 
 - Do not collapse by first message text: skill evals and `Warmup` sessions repeat it across thousands of files.
-- Do not drop a hidden member from `show` or `resume` lookup.
+- Do not collapse inside `discoverSessions`: `show` and `resume` read it, so a hidden member's id would fail as `Session not found`, and a prefix shared with a hidden member would resolve to the visible one instead of raising the ambiguity error.
 
 ---
 ## Evidence
