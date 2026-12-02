@@ -1,11 +1,11 @@
 ---
 # claude-sessions-n6z6
 title: Open every SQLite file under one policy for locks, live writers and damaged files
-status: todo
+status: completed
 type: task
 priority: normal
 created_at: 2026-12-02T20:39:19Z
-updated_at: 2026-12-02T20:52:15Z
+updated_at: 2026-12-02T21:42:47Z
 parent: claude-sessions-rcbm
 blocked_by:
     - claude-sessions-6e2d
