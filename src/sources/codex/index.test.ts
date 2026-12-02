@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseTerm } from "../../domain/search";
-import { historySeeds } from "../../shared/generated-history";
+import { byBackingRef, historySeeds } from "../../shared/generated-history";
 import type { SessionSource } from "../session-source";
 import { codexHistory } from "./generated-history";
 import { createCodexSource, parseCodexFile } from "./index";
@@ -293,10 +293,6 @@ test("with the database listing threads, list leaves the cache alone and search 
   expect(cachedPaths()).toEqual([rolloutPath("unlisted")]);
 });
 
-function byPath(a: { backingRef: string }, b: { backingRef: string }): number {
-  return a.backingRef < b.backingRef ? -1 : 1;
-}
-
 for (const seed of historySeeds()) {
   test(`discovery equals the generated history after every step (SEED=${seed})`, async () => {
     const history = codexHistory(seed);
@@ -309,7 +305,7 @@ for (const seed of historySeeds()) {
       let stepNumber = 0;
       for (const step of history.steps) {
         const state = step();
-        const found = [...(await source.discoverSessions())].sort(byPath);
+        const found = [...(await source.discoverSessions())].sort(byBackingRef);
         expect({ step: state.description, sessions: found }).toEqual({
           step: state.description,
           sessions: state.sessions,
@@ -320,7 +316,9 @@ for (const seed of historySeeds()) {
           history.stateDb,
           join(cacheDir, `fresh-${stepNumber++}.sqlite`),
         );
-        const unCached = [...(await fresh.discoverSessions())].sort(byPath);
+        const unCached = [...(await fresh.discoverSessions())].sort(
+          byBackingRef,
+        );
         expect({ step: state.description, sessions: found }).toEqual({
           step: state.description,
           sessions: unCached,

@@ -1,15 +1,20 @@
-import { appendFileSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { SessionSummary } from "../../domain/session";
 import {
+  appendRecords,
+  deleteFile,
   generatedHistory,
+  type HistoryFile,
   type HistoryState,
   type HistoryWorld,
   newPlanter,
   newTimestamp,
   newUuid,
   type Planter,
+  type Prompts,
   type Rng,
+  rewriteSameSize,
   type StepRunner,
   type WordRole,
 } from "../../shared/generated-history";
@@ -48,9 +53,17 @@ const DEFAULT_STEP_COUNT = 30;
 /** Rough shares of each kind of change, in the order they are drawn; kinds that do not apply are skipped. */
 const STEP_RUNNERS: readonly (readonly [StepRunner<World>, number])[] = [
   [addSession, 4],
-  [appendRecords, 3],
+  [
+    (world) =>
+      appendRecords(
+        world,
+        () => buildRecord(world, world.rng.weighted(APPEND_KIND_WEIGHTS)),
+        renderRecords,
+      ),
+    3,
+  ],
   [deleteFile, 2],
-  [rewriteSameSize, 2],
+  [(world) => rewriteSameSize(world, PROMPTS), 2],
   [addFileWithoutPrompt, 2],
   [addFileWithoutMetaId, 2],
   [addMisnamedFile, 2],
@@ -139,13 +152,9 @@ type RecordSpec =
 
 type PromptSpec = UserSpec | EventUserSpec;
 
-interface FileSpec {
-  readonly path: string;
-  /** Names the file in step descriptions; the file's own session id may differ. */
-  readonly id: string;
+interface FileSpec extends HistoryFile<RecordSpec> {
   /** Whether the file's name is `rollout-*.jsonl`, the only names Codex lists. */
   readonly rollout: boolean;
-  readonly records: readonly RecordSpec[];
 }
 
 type RecordKind =
@@ -347,65 +356,6 @@ function promptKinds(rng: Rng, bodyLimit: number): RecordKind[] {
       rng.weighted(BODY_KIND_WEIGHTS),
     ),
   ];
-}
-
-function appendRecords(world: World): string | null {
-  const { rng } = world;
-  if (world.files.length === 0) return null;
-  const index = rng.int(world.files.length);
-  const file = fileAt(world, index);
-  const records = Array.from({ length: 1 + rng.int(4) }, () =>
-    buildRecord(world, rng.weighted(APPEND_KIND_WEIGHTS)),
-  );
-  appendFileSync(file.path, renderRecords(records));
-  world.files[index] = { ...file, records: [...file.records, ...records] };
-  return `append ${records.length} records to ${file.id}`;
-}
-
-function deleteFile(world: World): string | null {
-  if (world.files.length === 0) return null;
-  const index = world.rng.int(world.files.length);
-  const file = fileAt(world, index);
-  unlinkSync(file.path);
-  world.files.splice(index, 1);
-  return `delete ${file.id}`;
-}
-
-/** Replaces the first user text with other text of the same encoded length, so the file keeps its size. */
-function rewriteSameSize(world: World): string | null {
-  const { rng } = world;
-  const candidates = world.files.flatMap((file, index) =>
-    file.records.some((record) => promptOf(record) !== null) ? [index] : [],
-  );
-  if (candidates.length === 0) return null;
-  const index = rng.pick(candidates);
-  const file = fileAt(world, index);
-  const promptIndex = file.records.findIndex(
-    (record) => promptOf(record) !== null,
-  );
-  const prompt = file.records[promptIndex];
-  if (!prompt || !isPromptSpec(prompt)) return null;
-
-  const size = renderedSize(file.records);
-  const withLetters = (length: number): readonly RecordSpec[] =>
-    file.records.map((record, i) =>
-      i === promptIndex ? withPromptText(prompt, rng.letters(length)) : record,
-    );
-  // Each letter is one byte, so the size is linear in the length.
-  const length = 1 + size - renderedSize(withLetters(1));
-  if (length < 1) return null;
-  const records = withLetters(length);
-  if (renderRecords(records) === renderRecords(file.records)) return null;
-
-  writeFileSync(file.path, renderRecords(records));
-  world.files[index] = { ...file, records };
-  return `rewrite ${file.id} keeping its size of ${size} bytes`;
-}
-
-function fileAt(world: World, index: number): FileSpec {
-  const file = world.files[index];
-  if (!file) throw new Error(`no file at ${index}`);
-  return file;
 }
 
 /** A string field that is not there: absent, or empty. */
@@ -732,10 +682,6 @@ function renderRecords(records: readonly RecordSpec[]): string {
   return records.map((record) => `${renderRecord(record)}\n`).join("");
 }
 
-function renderedSize(records: readonly RecordSpec[]): number {
-  return Buffer.byteLength(renderRecords(records));
-}
-
 function isPromptSpec(record: RecordSpec): record is PromptSpec {
   return record.kind === "user" || record.kind === "eventUser";
 }
@@ -746,6 +692,12 @@ function contentText(content: Content): string {
     : content.filter((text) => text !== null && text !== "").join("\n");
 }
 
+const PROMPTS: Prompts<RecordSpec> = {
+  textOf: promptOf,
+  withText: withPromptText,
+  render: renderRecords,
+};
+
 /** The text a record offers as the first message: a non-meta user message's non-blank text, on one line. */
 function promptOf(record: RecordSpec): string | null {
   if (!isPromptSpec(record) || record.meta) return null;
@@ -755,7 +707,9 @@ function promptOf(record: RecordSpec): string | null {
 }
 
 /** The record with its first non-blank text replaced; a word that was in that text is gone. */
-function withPromptText(record: PromptSpec, text: string): PromptSpec {
+function withPromptText(record: RecordSpec, text: string): RecordSpec {
+  if (!isPromptSpec(record))
+    throw new Error("only a user message has a prompt");
   const next: PromptSpec =
     record.kind === "eventUser"
       ? { ...record, message: text }
