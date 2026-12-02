@@ -1,14 +1,14 @@
 import { dirname, join } from "node:path";
-import { from } from "functools";
+import { from, type Seq } from "functools";
 import type { ResumeTarget } from "../../domain/resume";
 import type {
   ParsedSearchTerm,
   SearchMatchRole,
   SearchResult,
 } from "../../domain/search";
-import { buildPrefilter, matchesTerm } from "../../domain/search";
-import type { SessionSummary } from "../../domain/session";
+import { matchesTerm, type TextPrefilter } from "../../domain/search";
 import type { Transcript, TranscriptEntry } from "../../domain/transcript";
+import { searchFileTree } from "../../shared/cache/search-file-tree";
 import {
   type FileSummary,
   openSummaryStore,
@@ -16,17 +16,10 @@ import {
   type SessionFacts,
   type SummaryStore,
   summarizeListed,
+  withProjectDir,
 } from "../../shared/cache/summary-store";
-import {
-  FILE_READ_CONCURRENCY,
-  isDirectory,
-  safeReaddir,
-} from "../../shared/fs";
-import {
-  parseJsonlBytes,
-  readFileBytes,
-  readJsonlObjects,
-} from "../../shared/jsonl";
+import { isDirectory, safeReaddir } from "../../shared/fs";
+import { parseJsonLine, readJsonlObjects } from "../../shared/jsonl";
 import { singleLine } from "../../shared/messages";
 import { HOME, sourceCacheFile, tildify, untildify } from "../../shared/paths";
 import type { SessionSource } from "../session-source";
@@ -72,23 +65,15 @@ export function createOmpSource(
       );
     },
     async search(term) {
-      const mayMatch = buildPrefilter(term);
-      return from(await ompSessionPaths(sessionsDir))
-        .mapConcurrent(
-          async (filePath) => {
-            const bytes = await readFileBytes(filePath);
-            // Latin1 keeps ASCII bytes as they are, so a whole file is checked without decoding UTF-8.
-            if (!bytes || !mayMatch(bytes.toString("latin1"))) return null;
-            return searchOmpRecords(
-              filePath,
-              parseJsonlBytes(bytes, asOmpRecord),
-              term,
-            );
-          },
-          { limit: FILE_READ_CONCURRENCY },
-        )
-        .filter((result): result is SearchResult => result !== null)
-        .toArray();
+      return searchFileTree(
+        sessionsDir,
+        await ompSessionPaths(sessionsDir),
+        term,
+        null,
+        0,
+        firstOmpHit,
+        (filePath, hit) => ompSearchResult(filePath, hit, summaries()),
+      );
     },
     async loadTranscript(session): Promise<Transcript> {
       const records = await readJsonlObjects(session.backingRef, asOmpRecord);
@@ -127,13 +112,6 @@ function asOmpRecord(value: unknown): OmpRecord | null {
 /** Where an omp session's project is: its `cwd`, else the directory its file is in. It depends on `HOME`, so it is not part of parsing a file. */
 function ompProjectDir(cwd: string, filePath: string): string {
   return tildify(cwd || dirname(filePath));
-}
-
-function withOmpProjectDir(session: SessionFacts): SessionSummary {
-  return {
-    ...session,
-    projectDir: ompProjectDir(session.cwd, session.backingRef),
-  };
 }
 
 /**
@@ -186,22 +164,38 @@ function ompFirstUserMessage(records: readonly OmpRecord[]): string {
   return "";
 }
 
-/** The session when one of its strings matches `term`, with that string as the preview. */
-function searchOmpRecords(
-  filePath: string,
-  records: readonly OmpRecord[],
+/**
+ * The first string that matches `term` among `lines`, parsing only the lines
+ * that could match. The prefilter reads a line's JSON, so it rejects a term
+ * written escaped (`a\/b`) that the decoded text would accept: it stays in
+ * this pick.
+ */
+function firstOmpHit(
+  lines: Seq<string>,
   term: ParsedSearchTerm,
-): SearchResult | null {
-  const hit = records
+  mayMatch: TextPrefilter,
+): Promise<SearchedString | undefined> {
+  return lines
+    .filter(mayMatch)
+    .map((line) => parseJsonLine(line, asOmpRecord))
+    .filter((record): record is OmpRecord => record !== null)
     .flatMap(ompSearchedStrings)
     .find((searched) => matchesTerm(searched.text, term));
-  const facts = summarizeOmpSession(filePath, records);
-  if (!hit || !facts) return null;
-  const session = withOmpProjectDir(facts);
+}
+
+/** The result for a file's hit: the session's summary with the hit's preview, or null when the file has no session. */
+async function ompSearchResult(
+  filePath: string,
+  hit: SearchedString,
+  store: SummaryStore,
+): Promise<SearchResult | null> {
+  // Only files with a match pay for the full parse that builds the summary.
+  const parse = withProjectDir(await store.summary(filePath), ompProjectDir);
+  if (parse.kind !== "session") return null;
 
   const matchedText = singleLine(hit.text);
   return {
-    session,
+    session: parse.session,
     matchRole: hit.role,
     preview: matchedText,
     matchedText,
