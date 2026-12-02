@@ -17,13 +17,13 @@ updated_at: 2026-12-02T23:04:12Z
 
 **Not in this bean:** `promptOf`, the record builders or the step runners.
 
-**Background**: `Prompts<R>` in `src/shared/generated-history.ts` has `textOf`, `withText(record: R, text): R` and `render`, and `rewriteSameSize` calls `withText` on the record `textOf` found [E1]. omp's and Codex's `withPromptText` used to take `UserSpec` and `PromptSpec`; to fit `withText` they take any `RecordSpec` and `throw` unless it is one, which never happens because `promptOf` returns text only for those [E2].
+**Background**: `Prompts<R>` in `src/shared/generated-history.ts` has `textOf`, `withText(record: R, text): R` and `render`, and `rewriteSameSize` calls `withText` on the record `textOf` found [E1]. omp's and Codex's `withPromptText` used to take `UserSpec` and `PromptSpec`; to fit `withText` they take any `RecordSpec` and `throw` unless it is one, which never happens because `promptOf` returns text only for those [E2, E3].
 
 ## The edit
 
 ### Commit 1: Narrow the prompt record in `Prompts`
 
-`Prompts<R, P extends R>` gains `isPrompt(record: R): record is P`, and `withText(record: P, text): P`. `rewriteSameSize` finds the first prompt with `isPrompt` and `textOf` as today and passes the narrowed record to `withText`. Claude's `P` is `RecordSpec`. omp's and Codex's `withPromptText` take `UserSpec` and `PromptSpec` and lose the `throw`; each source's `promptOf` and `isPrompt` use the existing `isUserSpec` and `isPromptSpec`.
+`Prompts<R, P extends R>` gains `isPrompt(record: R): record is P`, and `withText(record: P, text): P`. `rewriteSameSize` uses `isPrompt` alongside `textOf` when it picks candidates and the first prompt, and passes the narrowed record to `withText`. omp's and Codex's `withPromptText` take `UserSpec` and `PromptSpec` and lose the `throw`; their `isPrompt` is the existing `isUserSpec` and `isPromptSpec`. Claude's `P` is `RecordSpec` and its `isPrompt` is always true. The `PROMPTS` object in `src/shared/generated-history.test.ts` gains an `isPrompt` too.
 
 No `rng` draw, description or written byte changes.
 
@@ -36,7 +36,7 @@ No `rng` draw, description or written byte changes.
 | `bun test src/shared src/sources` | exit 0 |
 | `bun run check` | exit 0 |
 
-Unchanged: `src/shared/generated-history.test.ts` and the three sources' generated tests pass without edits to their assertions.
+Unchanged: the assertions of `src/shared/generated-history.test.ts` and of the three sources' generated tests.
 
 ### Manual
 
@@ -53,8 +53,10 @@ Unchanged: `src/shared/generated-history.test.ts` and the three sources' generat
 
 ### Code
 
-**E1.** `Prompts<R>` has `textOf(record: R)`, `withText(record: R, text: string): R` and `render`, and `rewriteSameSize` calls `withText(prompt, …)` with the first record `textOf` finds.
+**E1.** `Prompts<R>` has `textOf(record: R)`, `withText(record: R, text: string): R` and `render`, and `rewriteSameSize` calls `textOf` to list the candidate files and to find the first prompt, then `withText(prompt, …)` on it.
+
+**E2.** `textOf` accepts only records that pass the source's guard: omp's `promptOf` returns null unless `isUserSpec`, Codex's unless `isPromptSpec`, so `isPrompt` leaves the candidates and the `rng` draws unchanged.
 
 ### Lists
 
-**E2.** omp's and Codex's `withPromptText` each `throw` today when the record is not a prompt spec, and no source does afterwards: `rg -c 'only a (user|prompt)|throw new Error' src/sources/omp/generated-history.ts src/sources/codex/generated-history.ts | wc -l` → prints `2`, after prints `0`
+**E3.** omp's and Codex's `withPromptText` each `throw` today when the record is not a prompt spec, and no source does afterwards: `rg -c 'only a (user|prompt)|throw new Error' src/sources/omp/generated-history.ts src/sources/codex/generated-history.ts | wc -l` → prints `2`, after prints `0`

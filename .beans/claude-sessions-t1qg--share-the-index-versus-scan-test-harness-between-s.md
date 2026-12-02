@@ -17,15 +17,17 @@ updated_at: 2026-12-02T23:04:12Z
 
 **Not in this bean:** the per-source fixtures (`writeProject`, `sessionFile`, the pinned indexed-text tests), `scanStore`, `viaIndex` and `viaScan`, which name each source's functions; the extra fixed terms, which stay per source.
 
-**Background**: Each source's search test file (`src/sources/<source>/search.test.ts`) declares `withScratch`, `withoutRefresh`, `FIXED_TERMS`, `randoms` and `substringTerms`, and a seeded loop that compares the search over the index with the scan after every generated step [E3]. The copies differ in the source's search and text functions, the scratch prefix, the cache file name, the entries after the common fixed terms, and how a line's text is split into strings [E1]. `randoms` is a second PRNG beside the exported `Rng` [E2].
+**Background**: Each source's search test file (`src/sources/<source>/search.test.ts`) declares `withScratch`, `withoutRefresh`, `FIXED_TERMS`, `randoms` and `substringTerms` [E3], and a seeded loop of the same shape that compares the search over the index with the scan after every generated step. The copies differ in the source's search function and arguments, the scratch prefix, the cache file name, the name of the history's directory field, the fixed terms, and whether `substringTerms` splits a line's text on newlines [E1]. `randoms` is a second PRNG beside the exported `Rng` [E2].
 
 ## The edit
 
 ### Commit 1: Share the index-versus-scan harness, starting with Claude's
 
-A shared module, `src/shared/cache/search-test-kit.ts`, imported by tests only. It exports `withScratch(prefix, body)`, `withoutRefresh(index)`, `COMMON_FIXED_TERMS`, `substringTerms(dir, rng, count, textOf)` and `searchParity(options)`, the seeded loop: for each of the first six `historySeeds()` it applies every step, then searches each fixed term, each planted word upper-cased and eight substring terms, and expects the index answer to equal the scan answer, with at least one hit overall. `options` carries the history factory, the two search functions, the index and the source's extra fixed terms.
+A shared test module, `src/shared/cache/search-test-kit.ts`, exports `withScratch(prefix, body)`, `withoutRefresh(index)`, `COMMON_FIXED_TERMS` (the overlap of the three sources' lists), `substringTerms(dir, rng, count, textOf)`, `checkParity(options, seed)` and `searchParity(options)`.
 
-The Claude test file calls these and drops its copies. The substring terms draw from `Rng`, so they differ from today's; the check is a property over any terms.
+`checkParity` is callable on its own: it applies each step of the history, searches every fixed term, each planted word upper-cased and eight substring terms, and throws unless the index answer equals the scan answer at every step and some term hits. `searchParity` registers a 60 s test for each of the first six `historySeeds()` that calls it. `options` carries the scratch prefix, a history factory giving `{ dir, steps, dispose }`, `openIndex(scratch)`, the two search functions, the text function and the source's other fixed terms.
+
+The Claude test file uses these and drops its copies. Substring terms draw from `Rng`, so they differ from today's.
 
 ### Commit 2: Use it in the omp tests
 
@@ -46,7 +48,7 @@ Same replacement in `src/sources/codex/search.test.ts`.
 
 Unchanged: every test of the three search test files other than the seeded loop passes with its assertions untouched after each commit.
 
-- [ ] (commit 1) `searchParity` over a stub history fails when the index answer differs from the scan answer, and fails when no term hits.
+- [ ] (commit 1) `checkParity` over a stub history throws when the index answer differs from the scan answer, and throws when no term hits.
 
 ### Manual
 
@@ -62,7 +64,7 @@ Unchanged: every test of the three search test files other than the seeded loop 
 
 ### Code
 
-**E1.** The three harnesses differ in the search function and its arguments, the scratch prefix, the cache file name, the fixed terms after the common ones, and `substringTerms`' text: Claude's `searchedText` and Codex's `codexSearchedText` give one string a line, omp's `ompSearchedText` may give several, joined by newlines.
+**E1.** The three harnesses differ in the search function and its arguments (`searchClaudeSessions`, `searchOmpSessions`, and Codex's `searchWith`, which takes a state database path), the scratch prefix, the cache file name, the history's directory field (`projectsDir` for Claude, `sessionsDir` for omp and Codex), and the fixed terms: the three lists share only some terms, each has its own among them, and the Claude and omp text functions join a record's strings with newlines and their `substringTerms` split on them, where Codex's gives one string.
 
 **E2.** `Rng` in `src/shared/generated-history.ts` has `next()` and `int(bound)`; the three `randoms` bodies are the same linear congruential generator.
 
