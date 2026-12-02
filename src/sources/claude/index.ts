@@ -1,5 +1,4 @@
 import { existsSync } from "node:fs";
-import { readdir } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { from, type Seq } from "functools";
 import type { ResumeTarget } from "../../domain/resume";
@@ -30,6 +29,7 @@ import {
 import {
   FILE_READ_CONCURRENCY,
   isDirectory,
+  isListable,
   safeReaddir,
 } from "../../shared/fs";
 import {
@@ -148,15 +148,6 @@ export async function discoverClaudeSessions(
     .map(withProjectDir)
     .flatMap((parse) => (parse.kind === "session" ? [parse.session] : []))
     .toArray();
-}
-
-async function isListable(dir: string): Promise<boolean> {
-  try {
-    await readdir(dir);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /**

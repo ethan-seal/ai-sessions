@@ -8,6 +8,16 @@ export async function safeReaddir(dirPath: string): Promise<string[]> {
   }
 }
 
+/** Whether `dir` can be listed. A directory that cannot be listed says nothing about which files are gone. */
+export async function isListable(dir: string): Promise<boolean> {
+  try {
+    await readdir(dir);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function isDirectory(path: string): Promise<boolean> {
   try {
     return (await stat(path)).isDirectory();
