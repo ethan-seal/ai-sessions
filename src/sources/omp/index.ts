@@ -8,6 +8,10 @@ import type {
 } from "../../domain/search";
 import { matchesTerm, type TextPrefilter } from "../../domain/search";
 import type { Transcript, TranscriptEntry } from "../../domain/transcript";
+import {
+  type MessageIndex,
+  openMessageIndex,
+} from "../../shared/cache/message-index";
 import { searchFileTree } from "../../shared/cache/search-file-tree";
 import {
   type FileSummary,
@@ -44,7 +48,7 @@ export const ompSource: SessionSource = createOmpSource(
   sourceCacheFile("omp"),
 );
 
-/** An omp source over `sessionsDir`, which holds one directory per project, each holding session files. Sessions are summarised through a store in `cacheFile`, opened when first needed. */
+/** An omp source over `sessionsDir`, which holds one directory per project, each holding session files. Sessions are summarised through a store, and searched through an index, in `cacheFile`, each opened when first needed. */
 export function createOmpSource(
   sessionsDir: string,
   cacheFile: string,
@@ -53,6 +57,17 @@ export function createOmpSource(
   const summaries = (): SummaryStore => {
     store ??= openSummaryStore(cacheFile, parseOmpFile, SUMMARY_VERSION);
     return store;
+  };
+  let index: MessageIndex | null | undefined;
+  const messages = (): MessageIndex | null => {
+    if (index === undefined) {
+      index = openMessageIndex(
+        cacheFile,
+        MESSAGE_INDEX_VERSION,
+        ompSearchedText,
+      );
+    }
+    return index;
   };
   return {
     source: "omp",
@@ -65,15 +80,7 @@ export function createOmpSource(
       );
     },
     async search(term) {
-      return searchFileTree(
-        sessionsDir,
-        await ompSessionPaths(sessionsDir),
-        term,
-        null,
-        0,
-        firstOmpHit,
-        (filePath, hit) => ompSearchResult(filePath, hit, summaries()),
-      );
+      return searchOmpSessions(sessionsDir, term, summaries(), messages());
     },
     async loadTranscript(session): Promise<Transcript> {
       const records = await readJsonlObjects(session.backingRef, asOmpRecord);
@@ -165,6 +172,29 @@ function ompFirstUserMessage(records: readonly OmpRecord[]): string {
 }
 
 /**
+ * Searches every session file for `term`. Through `index` (see
+ * `message-index.ts` for the property and its three rules) each file is read
+ * only at the lines the index offers; a file the index cannot vouch for, a
+ * term it cannot answer, or no index at all, is scanned whole.
+ */
+export async function searchOmpSessions(
+  sessionsDir: string,
+  term: ParsedSearchTerm,
+  store: SummaryStore,
+  index: MessageIndex | null,
+): Promise<SearchResult[]> {
+  return searchFileTree(
+    sessionsDir,
+    await ompSessionPaths(sessionsDir),
+    term,
+    index,
+    MESSAGE_INDEX_VERSION,
+    firstOmpHit,
+    (filePath, hit) => ompSearchResult(filePath, hit, store),
+  );
+}
+
+/**
  * The first string that matches `term` among `lines`, parsing only the lines
  * that could match. The prefilter reads a line's JSON, so it rejects a term
  * written escaped (`a\/b`) that the decoded text would accept: it stays in
@@ -202,6 +232,22 @@ async function ompSearchResult(
   };
 }
 
+/**
+ * The version of what `ompSearchedText` gives. Bump it whenever that changes
+ * (`ompSearchedStrings`, `transcriptEntries`, `asOmpRecord`, `parseJsonLine`,
+ * how the index stores the text): rows built under another version are built
+ * again.
+ */
+export const MESSAGE_INDEX_VERSION = 1;
+
+/** The text the message index stores for a line: its searched strings joined by `\n`, or null when it has none. */
+export function ompSearchedText(line: string): string | null {
+  const record = parseJsonLine(line, asOmpRecord);
+  if (!record) return null;
+  const texts = ompSearchedStrings(record).map(({ text }) => text);
+  return texts.length > 0 ? texts.join("\n") : null;
+}
+
 /** A string of a record that search tests, and the role a match in it gives. */
 interface SearchedString {
   text: string;
@@ -213,6 +259,10 @@ interface SearchedString {
  * gives: the texts `ompEntries` shows, except that a tool call's arguments are
  * compact JSON, as written in the session file, not the indented text `show`
  * prints. A tool call without arguments has no string.
+ *
+ * The message index stores these and nothing else: bump
+ * `MESSAGE_INDEX_VERSION` whenever they change, and keep them the strings
+ * `firstOmpHit` tests, or a match is dropped silently.
  */
 function ompSearchedStrings(record: OmpRecord): SearchedString[] {
   return transcriptEntries(record, compactArguments).map((entry) => ({

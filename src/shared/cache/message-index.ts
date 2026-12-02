@@ -54,7 +54,9 @@ import { type Stamp, stampOf } from "./cache-db";
  */
 
 const ROWS_PER_FILE = 2 ** 24;
-const NOTICE_THRESHOLD = 100;
+/** The notice that indexing is under way shows when more files than this, or more bytes than `NOTICE_BYTES`, need it: a few large files take as long as many small ones. */
+const NOTICE_FILES = 100;
+const NOTICE_BYTES = 100 * 1024 * 1024;
 
 /** What the index holds for one file: the stamp its rows were built from and the offsets of the rows matching a term. */
 export interface IndexedFile extends Stamp {
@@ -212,7 +214,8 @@ async function refreshIndex(
       : [],
   );
 
-  if (stale.length > NOTICE_THRESHOLD) {
+  const staleBytes = stale.reduce((total, { stamp }) => total + stamp.size, 0);
+  if (stale.length > NOTICE_FILES || staleBytes > NOTICE_BYTES) {
     console.error("Indexing session history…");
   }
   await from(stale)
