@@ -1,9 +1,13 @@
 import type { Database, Statement } from "bun:sqlite";
+import { from } from "functools";
 import type { SessionSummary } from "../../domain/session";
+import { FILE_READ_CONCURRENCY, isListable } from "../fs";
 import { openDatabase, type Stamp, stampOf } from "./cache-db";
 
 /**
- * A SQLite cache of what `parse` gives for a session file, one row per file. A
+ * Listing session files through a cache. `openSummaryStore` is a SQLite cache of
+ * what `parse` gives for a session file, one row per file. `summarizeListed`
+ * lists through it and `parseSessionFile` reads a file into what it caches. A
  * cache file serves one source: `prune` deletes the rows of every path not
  * given, so two sources sharing a file would each delete the other's.
  *
@@ -46,6 +50,48 @@ export interface SummaryStore {
   summary(path: string): Promise<FileSummary>;
   /** Deletes the rows of every path not given. A cache file serves one source: another source's rows in it would be deleted. */
   prune(paths: readonly string[]): void;
+}
+
+/** A `FileSummary` whose session, if any, has its project directory. */
+export type SessionParse =
+  | Exclude<FileSummary, { kind: "session" }>
+  | { kind: "session"; session: SessionSummary };
+
+/** The project directory is looked up on every read, because it depends on `HOME` and on which folders exist. */
+export function withProjectDir(
+  summary: FileSummary,
+  projectDirOf: (cwd: string, backingRef: string) => string,
+): SessionParse {
+  if (summary.kind !== "session") return summary;
+  const { session } = summary;
+  return {
+    kind: "session",
+    session: {
+      ...session,
+      projectDir: projectDirOf(session.cwd, session.backingRef),
+    },
+  };
+}
+
+/**
+ * The sessions of `paths`, the session files found under `dir`, through
+ * `store`. The rows of files no longer listed are dropped, unless `dir` cannot
+ * be listed: that says nothing about which files are gone.
+ */
+export async function summarizeListed(
+  store: SummaryStore,
+  dir: string,
+  paths: readonly string[],
+  projectDirOf: (cwd: string, backingRef: string) => string,
+): Promise<SessionSummary[]> {
+  if (await isListable(dir)) store.prune(paths);
+  return from(paths)
+    .mapConcurrent((path) => store.summary(path), {
+      limit: FILE_READ_CONCURRENCY,
+    })
+    .map((summary) => withProjectDir(summary, projectDirOf))
+    .flatMap((parse) => (parse.kind === "session" ? [parse.session] : []))
+    .toArray();
 }
 
 interface Row {

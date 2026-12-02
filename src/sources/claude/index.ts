@@ -24,7 +24,10 @@ import {
 import {
   type FileSummary,
   openSummaryStore,
+  type SessionParse,
   type SummaryStore,
+  summarizeListed,
+  withProjectDir,
 } from "../../shared/cache/summary-store";
 import {
   FILE_READ_CONCURRENCY,
@@ -137,17 +140,8 @@ export async function discoverClaudeSessions(
   projectsDir: string,
   store: SummaryStore,
 ): Promise<SessionSummary[]> {
-  const listable = await isListable(projectsDir);
   const paths = await getClaudeJsonlPaths(projectsDir);
-  // A directory that could not be listed says nothing about which files are gone.
-  if (listable) store.prune(paths);
-  return from(paths)
-    .mapConcurrent((path) => store.summary(path), {
-      limit: FILE_READ_CONCURRENCY,
-    })
-    .map(withProjectDir)
-    .flatMap((parse) => (parse.kind === "session" ? [parse.session] : []))
-    .toArray();
+  return summarizeListed(store, projectsDir, paths, claudeProjectDir);
 }
 
 /**
@@ -227,7 +221,7 @@ async function searchResult(
   store: SummaryStore,
 ): Promise<SearchResult | null> {
   // Only files with a match pay for the full parse that builds the summary.
-  const parse = withProjectDir(await store.summary(filePath));
+  const parse = withProjectDir(await store.summary(filePath), claudeProjectDir);
   if (parse.kind !== "session") return null;
   const { session } = parse;
 
@@ -316,12 +310,6 @@ export function getClaudeResumeTarget(session: SessionSummary): ResumeTarget {
   };
 }
 
-/** What a session file holds. `unreadable` is not `no-session`: the file may hold a session that a later read finds. */
-export type ClaudeParse =
-  | { kind: "unreadable" }
-  | { kind: "no-session" }
-  | { kind: "session"; session: SessionSummary };
-
 /**
  * The version of what `parseClaudeFile` gives. Bump it whenever that changes
  * (`parseClaudeRecords`, `readJsonlObjects`, `parseJsonLine`, anything they
@@ -345,21 +333,8 @@ async function parseClaudeFile(filePath: string): Promise<FileSummary> {
 
 export async function parseClaudeSession(
   filePath: string,
-): Promise<ClaudeParse> {
-  return withProjectDir(await parseClaudeFile(filePath));
-}
-
-/** The project directory is looked up here, on every read, because it depends on `HOME` and on which folders exist. */
-function withProjectDir(summary: FileSummary): ClaudeParse {
-  if (summary.kind !== "session") return summary;
-  const { session } = summary;
-  return {
-    kind: "session",
-    session: {
-      ...session,
-      projectDir: claudeProjectDir(session.cwd, session.backingRef),
-    },
-  };
+): Promise<SessionParse> {
+  return withProjectDir(await parseClaudeFile(filePath), claudeProjectDir);
 }
 
 /** Without a `cwd` the project directory depends on which folders exist, not only on the session file. */

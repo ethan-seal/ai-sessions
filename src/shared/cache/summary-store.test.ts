@@ -6,6 +6,8 @@ import {
   type FileSummary,
   openSummaryStore,
   type SessionFacts,
+  summarizeListed,
+  withProjectDir,
 } from "./summary-store";
 
 const NO_SESSION: FileSummary = { kind: "no-session" };
@@ -171,5 +173,60 @@ test(
     await store.summary(path);
     store.prune([]);
     expect(parser.calls).toEqual([path, path]);
+  }),
+);
+
+const projectDirOf = (cwd: string, backingRef: string) =>
+  `${cwd}@${backingRef}`;
+
+test("withProjectDir gives a non-session summary as it is", () => {
+  expect(withProjectDir({ kind: "unreadable" }, projectDirOf)).toEqual({
+    kind: "unreadable",
+  });
+  expect(withProjectDir(NO_SESSION, projectDirOf)).toEqual(NO_SESSION);
+});
+
+test("withProjectDir sets projectDir from the cwd and the backing file", () => {
+  const facts = factsFor("/a/s.jsonl");
+  expect(
+    withProjectDir({ kind: "session", session: facts }, projectDirOf),
+  ).toEqual({
+    kind: "session",
+    session: { ...facts, projectDir: "/x@/a/s.jsonl" },
+  });
+});
+
+test(
+  "summarizeListed drops the rows of files no longer listed",
+  withScratch(async ({ cacheFile, path }) => {
+    const gone = `${path}.gone`;
+    writeFileSync(gone, "gone\n");
+    const parser = countingParser((p) => ({
+      kind: "session",
+      session: factsFor(p),
+    }));
+    const store = openSummaryStore(cacheFile, parser.parse, 1);
+    const dir = join(cacheFile, "..");
+    const both = await summarizeListed(store, dir, [path, gone], projectDirOf);
+    expect(both.map((s) => s.projectDir)).toEqual([`/x@${path}`, `/x@${gone}`]);
+    await summarizeListed(store, dir, [path], projectDirOf);
+    await store.summary(gone);
+    expect(parser.calls).toEqual([path, gone, gone]);
+  }),
+);
+
+test(
+  "summarizeListed keeps every row when the directory cannot be listed",
+  withScratch(async ({ cacheFile, path }) => {
+    const parser = countingParser((p) => ({
+      kind: "session",
+      session: factsFor(p),
+    }));
+    const store = openSummaryStore(cacheFile, parser.parse, 1);
+    await store.summary(path);
+    const missing = join(cacheFile, "..", "missing");
+    expect(await summarizeListed(store, missing, [], projectDirOf)).toEqual([]);
+    await store.summary(path);
+    expect(parser.calls).toEqual([path]);
   }),
 );
