@@ -9,6 +9,7 @@ import type {
 import { buildPrefilter, matchesTerm } from "../../domain/search";
 import type { SessionSummary } from "../../domain/session";
 import type { Transcript, TranscriptEntry } from "../../domain/transcript";
+import type { SessionFacts } from "../../shared/cache/summary-store";
 import {
   FILE_READ_CONCURRENCY,
   isDirectory,
@@ -54,7 +55,8 @@ export function createOmpSource(sessionsDir: string): SessionSource {
             ),
           { limit: FILE_READ_CONCURRENCY },
         )
-        .filter((session): session is SessionSummary => session !== null)
+        .filter((session): session is SessionFacts => session !== null)
+        .map(withProjectDir)
         .toArray();
     },
     async search(term) {
@@ -110,10 +112,26 @@ function asOmpRecord(value: unknown): OmpRecord | null {
   return { type: raw.type, timestamp: stringValue(raw.timestamp), raw };
 }
 
+/** Where an omp session's project is: its `cwd`, else the directory its file is in. It depends on `HOME`, so it is not part of parsing a file. */
+function ompProjectDir(cwd: string, filePath: string): string {
+  return tildify(cwd || dirname(filePath));
+}
+
+function withProjectDir(session: SessionFacts): SessionSummary {
+  const { id, source, cwd, ...rest } = session;
+  return {
+    id,
+    source,
+    projectDir: ompProjectDir(cwd, session.backingRef),
+    cwd,
+    ...rest,
+  };
+}
+
 function summarizeOmpSession(
   filePath: string,
   records: readonly OmpRecord[],
-): SessionSummary | null {
+): SessionFacts | null {
   const session = records.find((record) => record.type === "session");
   const id = session ? stringValue(session.raw.id) : "";
   const firstMessage = ompFirstUserMessage(records);
@@ -128,7 +146,6 @@ function summarizeOmpSession(
   return {
     id,
     source: "omp",
-    projectDir: tildify(cwd || dirname(filePath)),
     cwd,
     title,
     firstMessage,
@@ -156,8 +173,9 @@ function searchOmpRecords(
   const hit = records
     .flatMap(ompEntries)
     .find((entry) => matchesTerm(entry.text, term));
-  const session = summarizeOmpSession(filePath, records);
-  if (!hit || !session) return null;
+  const facts = summarizeOmpSession(filePath, records);
+  if (!hit || !facts) return null;
+  const session = withProjectDir(facts);
 
   const matchedText = singleLine(hit.text);
   return {
