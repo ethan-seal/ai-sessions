@@ -5,8 +5,10 @@ status: draft
 type: feature
 priority: normal
 created_at: 2026-12-01T21:34:46Z
-updated_at: 2026-12-01T21:47:15Z
+updated_at: 2026-12-02T00:23:42Z
 parent: claude-sessions-zefk
+blocked_by:
+    - claude-sessions-nbwl
 ---
 
 ## Review
@@ -32,15 +34,11 @@ parent: claude-sessions-zefk
 
 ## The edit
 
-### Commit 1: Report a search hit under its session file
+### Commit 1: Search subagent transcripts
 
-A behaviour-preserving move. `searchClaudeSessions` groups files per session (for now only the session file); index refresh and candidates take the flattened list; `searchClaudeFile` returns a hit and the first hit in group order wins; `searchResult` reads the summary of the session path only.
+Each session's file group (claude-sessions-nbwl) also holds its subagent transcripts, so a hit in one is reported under the session whose directory holds it. `--no-subagents` filters results after the search and never shortens the groups the refresh receives: the index drops the rows of every path it is not given. Discovery keeps listing session files only. `SearchResult` gains the matching subagent's id, type and description, and `renderSearchResults` prints the label in the table. A session gets one result: its own file's hit, else the first subagent hit in path order. A subagent file whose session file is missing gives no result. `--no-subagents` is parsed into `SearchOpts` and drops results that carry a subagent; the `search` usage error in `args.ts`, `help.ts` and the user docs (the README and the skill file) list it.
 
-### Commit 2: Search subagent transcripts
-
-Search reads a second list of files, each session's subagent transcripts, beside the session files, and reports a hit in one under the session whose directory holds it. Every place search takes the file list (index refresh, candidates, the scan) gets both, always: the index drops the rows of every path it is not given, so `--no-subagents` must not shorten the list refresh receives. Discovery keeps listing session files only. `SearchResult` gains the matching subagent's id, type and description, and `renderSearchResults` prints the label in the table. A session gets one result: its own file's hit, else the first subagent hit in path order. A subagent file whose session file is missing gives no result. `--no-subagents` is parsed into `SearchOpts` and drops results that carry a subagent; the `search` usage error in `args.ts`, `help.ts` and the user docs (the README and the skill file) list it.
-
-### Commit 3: Read one subagent with `show --subagent`
+### Commit 2: Read one subagent with `show --subagent`
 
 `show` takes `--subagent <agent-id>` anywhere among its arguments (the session id is the first argument that is not an option or the option's value) and prints that file's transcript under the session's header. `loadTranscript` of the Claude source takes the optional subagent file. A session of another source, or no match, gives the table's error. `help.ts`, the `show` usage error, the README and the skill file list the option.
 
@@ -53,12 +51,11 @@ Search reads a second list of files, each session's subagent transcripts, beside
 | `bun test src/sources/claude src/cli` | exit 0 |
 | `bun run check` | exit 0 |
 
-- [ ] (commit 1) Search results over the generator's histories are unchanged.
-- [ ] (commit 2) A word planted only in `subagents/agent-x.jsonl` and one only in `subagents/workflows/w1/agent-y.jsonl` are each found, under the session's id and summary, through the index and through a scan alike.
-- [ ] (commit 2) A word in both the session file and a subagent file gives the session's own preview; a subagent file with no session file gives nothing.
-- [ ] (commit 2) With subagent files present, `discoverClaudeSessions` returns the same sessions as without them.
-- [ ] (commit 2) `--no-subagents` parses; a search with it drops a subagent-only session and leaves the index rows of subagent files in place.
-- [ ] (commit 3) `show --subagent` parses before or after the session id; a unique prefix prints the subagent's entries; an unknown id or a session of another source exits 1 with the table's message.
+- [ ] (commit 1) A word planted only in `subagents/agent-x.jsonl` and one only in `subagents/workflows/w1/agent-y.jsonl` are each found, under the session's id and summary, through the index and through a scan alike.
+- [ ] (commit 1) A word in both the session file and a subagent file gives the session's own preview; a subagent file with no session file gives nothing.
+- [ ] (commit 1) With subagent files present, `discoverClaudeSessions` returns the same sessions as without them.
+- [ ] (commit 1) `--no-subagents` parses; a search with it drops a subagent-only session and leaves the index rows of subagent files in place.
+- [ ] (commit 2) `show --subagent` parses before or after the session id; a unique prefix prints the subagent's entries; an unknown id or a session of another source exits 1 with the table's message.
 
 ### Manual
 
@@ -68,10 +65,6 @@ Search reads a second list of files, each session's subagent transcripts, beside
 ### Code review
 
 - No path under `subagents/` reaches `store.summary`.
-
-## Other steps
-
-- [ ] (commit 1) Comments on `getClaudeJsonlPaths` and `SummaryStore.summary`: session files only; files under a session directory are searched under that session, never listed or given to the summary store.
 
 ---
 ## Evidence
