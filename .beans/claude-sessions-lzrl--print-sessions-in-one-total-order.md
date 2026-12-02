@@ -13,16 +13,15 @@ blocked_by:
 
 ## Review
 
-**Symptom**: `ai-sessions search <term>` lists most sessions in the order their directories are listed, not by date [E5]; sessions with equal or missing times have no fixed place in `list` [E2].
+**Symptom**: `ai-sessions search <term>` lists most sessions in the order their directories are listed, not by date [E5]; in `list`, sessions with equal times follow the order they were found in, and a missing time can misorder dated ones [E2].
 
 **Decision: `search` and `list` always print sessions in the same order.**
-- Most recently active first; sessions with the same time ordered by id, then source, then file path.
-- Search results are sorted instead of arriving in directory order; `list` keeps its order, and sessions or projects with the same time print in the same order on every run.
+- Search results, which now print in no fixed order, are sorted; `list` keeps its order, and sessions or projects with the same time print in the same order on every run.
 - Text, dates and the stderr progress notice are unchanged [E3][E4].
 
 | Situation | What you'll see |
 |---|---|
-| `search` over any history | Sessions most recently active first; equal times ordered by id, then source, then file path |
+| `search` over any history | Sessions most recently active first; equal times ordered by id, then source, then the file the session is saved in |
 | `list` with two sessions or projects of equal activity | Ordered by id (sessions) or project folder (projects), the same on every run |
 | A session, or a project whose newest session, has no timestamp | After every dated one |
 
@@ -32,7 +31,7 @@ blocked_by:
 
 **My choices, unconfirmed:** most recently active first for search, as `list` does, though the printed date is the start; local-zone times kept, so a run under another `TZ` prints other hours.
 
-**Background**: `getClaudeJsonlPaths`, `ompSessionPaths` and the Codex rollout walk give files in `readdir` order, and `searchSessions` joins each source's results in the registry's order without sorting; `cmdSearch` filters and `renderSearchResults` prints in the order given [E1]. OpenCode results already sort by `time_updated`, with no tie-break. `groupByProject` sorts sessions and groups by differences of `getTime()`, so equal times keep their input order and a missing time gives `NaN`, which the comparator reads as equal to everything [E2].
+**Background**: the Claude, omp and Codex file walks give files in `readdir` order, no source's search sorts its results, and `searchSessions` joins them in the registry's order; `cmdSearch` filters and `renderSearchResults` prints in the order given [E1]. OpenCode results already sort by `time_updated`, with no tie-break. `groupByProject` sorts sessions and groups by differences of `getTime()`: the sort is stable, so equal times keep discovery order, and a missing time gives `NaN`, which the sort reads as 0, an inconsistent comparator whose result is implementation-defined [E2]. A Claude session's id is its first user record's `sessionId`, so two Claude files can share one.
 
 ## The edit
 
@@ -55,7 +54,7 @@ Behaviour-preserving. `sessionActivity(session)` (`lastActiveAt`, else `startedA
 1. **Total order:** session and group comparators never return equal for entries that differ in the compared fields, and never return `NaN`; a missing time is a key, not an exception.
 2. **Code-unit comparison:** no step depends on the locale or on the time zone, assuming every timestamp carries an offset.
 
-Not covered: two sessions equal in all four fields (OpenCode's `backingRef` is empty and its ids are unique in its database); a timestamp with no offset, which parses in the local zone; an OpenCode session's match text, picked by the database among its matching parts.
+Not covered: two sessions equal in all four fields (no source produces two such results; OpenCode's `backingRef` is empty and its ids are unique in its database); a timestamp with no offset, which Claude, omp and Codex rollouts pass through raw and which parses in the local zone.
 
 ## Verify
 
@@ -68,13 +67,12 @@ Not covered: two sessions equal in all four fields (OpenCode's `backingRef` is e
 
 Unchanged: the existing grouping tests pass unedited after each commit.
 
-- [ ] (commit 2) permutation property: for seeded lists with repeated times, sessions with neither time, groups whose sessions all lack times, and equal ids across sources, every shuffle gives the same `groupByProject` output, equal to a sort the test works out from the key tuple.
-- [ ] (commit 2) a session with both times empty, and a group of such sessions, sort last.
+- [ ] (commit 2) permutation property: for seeded lists with repeated times, sessions with neither time, groups whose sessions all lack times, equal ids across sources and within Claude, and ids whose locale and code-unit orders differ (`B` and `a`, `a-b` and `ab`), every shuffle gives the same `groupByProject` output, equal to a sort the test works out from the key tuple, with undated sessions and groups last.
 - [ ] (commit 3) permutation property over `searchSessions` with fake sources whose results are shuffled → the same output, equal to the test's own sort.
 
 ### Manual
 
-- Before and after, `bun src/index.ts search functools` and `bun src/index.ts list`, each piped through `sort` → the sorted output is identical; only line order differs.
+- Before and after, against a fixed copy of the session folders (`HOME` pointed at it), `bun src/index.ts search functools` and `bun src/index.ts list`, each piped through `sort` → the sorted output is identical; only line order differs.
 - Negative: change the comparator locally to `localeCompare` on `id` → the property test fails; restore it.
 
 ### Code review
@@ -95,9 +93,9 @@ Unchanged: the existing grouping tests pass unedited after each commit.
 
 ### Code
 
-**E1.** `src/sources/claude/index.ts` `getClaudeJsonlPaths`, `src/services/search.ts` `searchSessions` and `src/commands/search.ts` `cmdSearch` apply no sort to results; `mapConcurrent` keeps input order.
+**E1.** `src/sources/claude/index.ts` `getClaudeJsonlPaths` and `searchClaudeSessions`, `src/sources/omp/index.ts` `ompSessionPaths` and its `search`, `src/sources/codex/index.ts` its rollout walk and `searchCodexSessions`, `src/services/search.ts` `searchSessions` and `src/commands/search.ts` `cmdSearch` apply no sort to results; `mapConcurrent` keeps input order; `src/services/source-registry.ts` lists Claude, OpenCode, Codex, omp.
 
-**E2.** `grouping.ts` `groupByProject` orders by differences of `getTime()`; `new Date("")` is invalid, so its `getTime()` is `NaN`.
+**E2.** `grouping.ts` `groupByProject` orders with stable `toSorted`/`sort` by differences of `getTime()`; `new Date("")` is invalid, so its `getTime()` is `NaN`, which ECMAScript's sort treats as +0.
 
 ### Lists
 
