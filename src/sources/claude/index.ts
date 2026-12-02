@@ -7,20 +7,14 @@ import type {
   SearchMatchRole,
   SearchResult,
 } from "../../domain/search";
-import {
-  buildPrefilter,
-  matchesTerm,
-  type TextPrefilter,
-} from "../../domain/search";
+import { matchesTerm, type TextPrefilter } from "../../domain/search";
 import type { SessionSummary } from "../../domain/session";
 import type { Transcript, TranscriptEntry } from "../../domain/transcript";
-import { stampOf } from "../../shared/cache/cache-db";
 import {
-  type IndexedFile,
-  indexCanAnswer,
   type MessageIndex,
   openMessageIndex,
 } from "../../shared/cache/message-index";
+import { searchFileTree } from "../../shared/cache/search-file-tree";
 import {
   type FileSummary,
   openSummaryStore,
@@ -30,19 +24,8 @@ import {
   summarizeListed,
   withProjectDir,
 } from "../../shared/cache/summary-store";
-import {
-  FILE_READ_CONCURRENCY,
-  isDirectory,
-  isListable,
-  safeReaddir,
-} from "../../shared/fs";
-import {
-  bufferLines,
-  parseJsonLine,
-  readFileBytes,
-  readJsonlObjects,
-  readLinesAt,
-} from "../../shared/jsonl";
+import { isDirectory, safeReaddir } from "../../shared/fs";
+import { parseJsonLine, readJsonlObjects } from "../../shared/jsonl";
 import { isMetaOrCommand, singleLine } from "../../shared/messages";
 import { HOME, sourceCacheFile, tildify } from "../../shared/paths";
 import type { SessionSource } from "../session-source";
@@ -156,37 +139,16 @@ export async function searchClaudeSessions(
   store: SummaryStore,
   index: MessageIndex | null,
 ): Promise<SearchResult[]> {
-  const mayMatch = buildPrefilter(term);
   const paths = await getClaudeJsonlPaths(projectsDir);
-  const candidates = await indexedCandidates(index, projectsDir, paths, term);
-  return from(paths)
-    .mapConcurrent(
-      (filePath) =>
-        searchClaudeFile(
-          filePath,
-          term,
-          mayMatch,
-          store,
-          candidates?.get(filePath),
-        ),
-      { limit: FILE_READ_CONCURRENCY },
-    )
-    .filter((result): result is SearchResult => result !== null)
-    .toArray();
-}
-
-/** Each indexed file's candidates for `term`, after bringing the index up to date; null when the scan must do everything. */
-async function indexedCandidates(
-  index: MessageIndex | null,
-  projectsDir: string,
-  paths: readonly string[],
-  term: ParsedSearchTerm,
-): Promise<ReadonlyMap<string, IndexedFile> | null> {
-  if (!index || !indexCanAnswer(term)) return null;
-  // A directory that could not be listed says nothing about which files are gone.
-  if (!(await isListable(projectsDir))) return null;
-  await index.refresh(paths);
-  return index.candidates(term);
+  return searchFileTree(
+    projectsDir,
+    paths,
+    term,
+    index,
+    MESSAGE_INDEX_VERSION,
+    firstMatch,
+    (filePath, hit) => searchResult(filePath, hit, store),
+  );
 }
 
 /** A record of a session file that search matches, and the role of its match. */
@@ -233,65 +195,6 @@ async function searchResult(
     preview: matchedText,
     matchedText,
   };
-}
-
-/** The result for a file: its first matching record's, found from the file's candidate lines when the index vouches for them, else by scanning it. */
-async function searchClaudeFile(
-  filePath: string,
-  term: ParsedSearchTerm,
-  mayMatch: TextPrefilter,
-  store: SummaryStore,
-  indexed: IndexedFile | undefined,
-): Promise<SearchResult | null> {
-  const answer = indexed
-    ? await hitFromIndex(filePath, indexed, term, mayMatch)
-    : null;
-  const hit = answer ? answer.hit : await scanForHit(filePath, term, mayMatch);
-  return hit ? searchResult(filePath, hit, store) : null;
-}
-
-/**
- * The hit among a file's candidate lines, or null when the index cannot
- * vouch for the file (rule 3) or the file cannot be read, and the scan must
- * answer. Lines are read lazily, up to the first hit; the stat comes after
- * every line that was read, so rows that equal it describe the file as it
- * was read.
- */
-async function hitFromIndex(
-  filePath: string,
-  indexed: IndexedFile,
-  term: ParsedSearchTerm,
-  mayMatch: TextPrefilter,
-): Promise<{ hit: Hit | undefined } | null> {
-  if (indexed.version !== MESSAGE_INDEX_VERSION) return null;
-  let hit: Hit | undefined;
-  try {
-    hit = await firstMatch(
-      readLinesAt(filePath, indexed.offsets),
-      term,
-      mayMatch,
-    );
-  } catch {
-    // Unreadable, or a record the scan would throw on as well: the scan decides.
-    return null;
-  }
-  const stamp = await stampOf(filePath);
-  if (stamp?.size !== indexed.size || stamp.mtimeNs !== indexed.mtimeNs) {
-    return null;
-  }
-  return { hit };
-}
-
-/** The first matching record in a file, parsing only the files and lines that could match. */
-async function scanForHit(
-  filePath: string,
-  term: ParsedSearchTerm,
-  mayMatch: TextPrefilter,
-): Promise<Hit | undefined> {
-  const bytes = await readFileBytes(filePath);
-  // Latin1 keeps ASCII bytes as they are, so a whole file is checked without decoding UTF-8.
-  if (!bytes || !mayMatch(bytes.toString("latin1"))) return undefined;
-  return firstMatch(bufferLines(bytes), term, mayMatch);
 }
 
 export async function loadClaudeTranscript(
