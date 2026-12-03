@@ -13,9 +13,9 @@ afterAll(() => rmSync(scratchDir, { recursive: true, force: true }));
 
 let databaseCount = 0;
 
-/** A new database file holding OpenCode 1's tables, which `build` fills. */
-function v1Database(build: (db: Database) => void) {
-  const file = join(scratchDir, `v1-${databaseCount++}.db`);
+/** A new database file holding OpenCode 1's tables, which `build` fills and may add OpenCode 2's tables to. */
+function openCodeDatabase(build: (db: Database) => void) {
+  const file = join(scratchDir, `opencode-${databaseCount++}.db`);
   const db = new Database(file, { create: true });
   db.run(`CREATE TABLE session (
     id TEXT PRIMARY KEY, directory TEXT NOT NULL, title TEXT,
@@ -73,7 +73,7 @@ const text = (value: string) => ({ type: "text", text: value });
 
 /** A database of OpenCode 1 with the sessions the tests below ask about. */
 function wombatDatabase() {
-  return v1Database((db) => {
+  return openCodeDatabase((db) => {
     v1Session(db, "ses_a", { title: "Wombats" });
     // Written before the earliest user message, so a read in row order is wrong.
     v1Message(db, "ses_a", "msg_late", 300, "user", [text("a later question")]);
@@ -189,4 +189,216 @@ test("show lists a session's text and tool calls in order", async () => {
       at: 300,
     },
   ]);
+});
+
+/** OpenCode 2's tables, and the `kv` row that says whether it has migrated OpenCode 1's rows into them. */
+function addV2Tables(db: Database, migrationPhase: string) {
+  db.run(`CREATE TABLE kv (
+    key TEXT PRIMARY KEY, value TEXT NOT NULL,
+    time_created INTEGER NOT NULL DEFAULT 0, time_updated INTEGER NOT NULL DEFAULT 0)`);
+  db.run("INSERT INTO kv (key, value) VALUES ('migration.v1-v2', ?)", [
+    JSON.stringify({ phase: migrationPhase }),
+  ]);
+  db.run(`CREATE TABLE session_v2 (
+    id TEXT PRIMARY KEY, directory TEXT NOT NULL, title TEXT,
+    time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL,
+    time_archived INTEGER)`);
+  db.run(`CREATE TABLE session_message (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL,
+    seq INTEGER NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL)`);
+  db.run(`CREATE TABLE session_part (
+    message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+    type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL,
+    data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal))`);
+}
+
+function v2Session(
+  db: Database,
+  id: string,
+  options: { archived?: number | null } = {},
+) {
+  db.run("INSERT INTO session_v2 VALUES (?, '/work/v2', NULL, 1000, 5000, ?)", [
+    id,
+    options.archived ?? null,
+  ]);
+}
+
+function v2Message(
+  db: Database,
+  sessionId: string,
+  seq: number,
+  type: "user" | "assistant",
+  data: object,
+  parts: readonly object[] = [],
+) {
+  const id = `${sessionId}-msg-${seq}`;
+  db.run("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)", [
+    id,
+    sessionId,
+    type,
+    seq,
+    seq * 100,
+    JSON.stringify(data),
+  ]);
+  parts.forEach((part, ordinal) => {
+    db.run("INSERT INTO session_part VALUES (?, ?, ?, ?, NULL, ?, ?)", [
+      id,
+      sessionId,
+      ordinal,
+      (part as { type: string }).type,
+      seq * 100,
+      JSON.stringify(part),
+    ]);
+  });
+}
+
+const readTool = {
+  type: "tool",
+  id: "call_1",
+  name: "read",
+  state: {
+    status: "completed",
+    input: { path: "/a" },
+    content: [{ type: "text", text: "file a" }],
+  },
+};
+const failedTool = {
+  type: "tool",
+  id: "call_2",
+  name: "bash",
+  state: {
+    status: "error",
+    input: { cmd: "ls" },
+    error: { type: "tool.execution", message: "boom" },
+  },
+};
+
+/** A database OpenCode 2 has migrated, in which its own tables are newer than the rows left in OpenCode 1's. */
+function migratedDatabase(migrationPhase = "completed") {
+  return openCodeDatabase((db) => {
+    addV2Tables(db, migrationPhase);
+
+    v2Session(db, "ses_new");
+    v2Message(db, "ses_new", 1, "user", { text: "hello kiwi" });
+    v2Message(db, "ses_new", 2, "assistant", {
+      content: [text("migrated reply mango"), readTool],
+    });
+    v2Message(db, "ses_new", 3, "assistant", { content: [] }, [
+      text("fresh reply papaya"),
+      failedTool,
+    ]);
+    v2Message(db, "ses_new", 4, "user", { text: "thanks, quince" });
+
+    v2Session(db, "ses_archived", { archived: 4000 });
+    v2Message(db, "ses_archived", 1, "user", { text: "archived guava" });
+
+    // OpenCode 1's rows, as they were when OpenCode 2 copied them.
+    v1Session(db, "ses_new", { title: "stale title" });
+    v1Message(db, "ses_new", "old_msg", 100, "user", [text("stale kiwi")]);
+    v1Session(db, "ses_v1_only");
+    v1Message(db, "ses_v1_only", "old_only", 100, "user", [
+      text("stale durian"),
+    ]);
+  });
+}
+
+test("a migrated database lists the sessions OpenCode 2 holds and not archived ones or v1 leftovers", async () => {
+  const sessions = await migratedDatabase().discoverSessions();
+
+  expect(
+    sessions.map(({ id, title, firstMessage, cwd }) => ({
+      id,
+      title,
+      firstMessage,
+      cwd,
+    })),
+  ).toEqual([
+    { id: "ses_new", title: "", firstMessage: "hello kiwi", cwd: "/work/v2" },
+  ]);
+});
+
+test("a migrated database is searched in user text, migrated assistant text and session_part text", async () => {
+  const source = migratedDatabase();
+  const hit = async (term: string) =>
+    (await source.search(parseTerm(term))).map(
+      ({ session, matchRole, matchedText }) => ({
+        id: session.id,
+        matchRole,
+        matchedText,
+      }),
+    );
+
+  expect(await hit("quince")).toEqual([
+    { id: "ses_new", matchRole: "user", matchedText: "thanks, quince" },
+  ]);
+  expect(await hit("mango")).toEqual([
+    {
+      id: "ses_new",
+      matchRole: "assistant",
+      matchedText: "migrated reply mango",
+    },
+  ]);
+  expect(await hit("papaya")).toEqual([
+    {
+      id: "ses_new",
+      matchRole: "assistant",
+      matchedText: "fresh reply papaya",
+    },
+  ]);
+  expect(await hit("guava")).toEqual([]);
+  expect(await hit("durian")).toEqual([]);
+  expect(await hit("stale")).toEqual([]);
+});
+
+test("a term JSON escapes is still found in a migrated database", async () => {
+  const source = openCodeDatabase((db) => {
+    addV2Tables(db, "completed");
+    v2Session(db, "ses_quote");
+    v2Message(db, "ses_quote", 1, "user", { text: 'say "hi"\nthere' });
+  });
+
+  const [hit] = await source.search(parseTerm('say "hi"'));
+
+  expect(hit?.session.id).toBe("ses_quote");
+});
+
+test("show lists a migrated session's text and both kinds of tool call in order", async () => {
+  const source = migratedDatabase();
+  const [session] = await source.discoverSessions();
+  if (!session) throw new Error("no session");
+
+  const { entries } = await source.loadTranscript(session);
+
+  expect(
+    entries.map(({ role, text, toolName }) => ({ role, text, toolName })),
+  ).toEqual([
+    { role: "user", text: "hello kiwi", toolName: undefined },
+    { role: "assistant", text: "migrated reply mango", toolName: undefined },
+    {
+      role: "tool_call",
+      text: JSON.stringify({ path: "/a" }, null, 2),
+      toolName: "read",
+    },
+    { role: "tool_result", text: "file a", toolName: undefined },
+    { role: "assistant", text: "fresh reply papaya", toolName: undefined },
+    {
+      role: "tool_call",
+      text: JSON.stringify({ cmd: "ls" }, null, 2),
+      toolName: "bash",
+    },
+    { role: "tool_result", text: "boom", toolName: undefined },
+    { role: "user", text: "thanks, quince", toolName: undefined },
+  ]);
+});
+
+test("a database whose migration has not completed is read from OpenCode 1's tables", async () => {
+  const source = migratedDatabase("running");
+
+  const sessions = await source.discoverSessions();
+
+  expect(
+    sessions.map(({ id, firstMessage }) => `${id}: ${firstMessage}`).sort(),
+  ).toEqual(["ses_new: stale kiwi", "ses_v1_only: stale durian"]);
+  expect(await source.search(parseTerm("mango"))).toEqual([]);
+  expect((await source.search(parseTerm("durian"))).length).toBe(1);
 });

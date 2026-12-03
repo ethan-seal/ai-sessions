@@ -55,6 +55,11 @@ export function findTermIndex(haystack: string, pt: ParsedSearchTerm): number {
 /** Characters that appear in JSON text exactly as they appear in the string they encode. */
 const JSON_VERBATIM = /^[\x20\x21\x23-\x5b\x5d-\x7e]+$/;
 
+/** Whether `text` appears in JSON text exactly as it appears in the string it encodes. */
+export function isJsonVerbatim(text: string): boolean {
+  return JSON_VERBATIM.test(text);
+}
+
 /** Returns false only for text that cannot contain a match. */
 export type TextPrefilter = (rawText: string) => boolean;
 
@@ -70,7 +75,7 @@ export type TextPrefilter = (rawText: string) => boolean;
  * for an ASCII term folds case exactly as `findTermIndex` does.
  */
 export function buildPrefilter(pt: ParsedSearchTerm): TextPrefilter {
-  if (!JSON_VERBATIM.test(pt.text)) return () => true;
+  if (!isJsonVerbatim(pt.text)) return () => true;
   const pattern = new RegExp(
     pt.text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
     "i",
