@@ -3,22 +3,22 @@ import { expect, test } from "bun:test";
 import {
   appendFileSync,
   mkdirSync,
-  mkdtempSync,
-  readdirSync,
   readFileSync,
-  rmSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseTerm } from "../../domain/search";
 import {
   type MessageIndex,
   openMessageIndex,
 } from "../../shared/cache/message-index";
+import {
+  searchParity,
+  withoutRefresh,
+  withScratch,
+} from "../../shared/cache/search-test-kit";
 import type { SummaryStore } from "../../shared/cache/summary-store";
-import { historySeeds } from "../../shared/generated-history";
 import { codexHistory } from "./generated-history";
 import {
   codexSearchedText,
@@ -44,14 +44,6 @@ function openIndex(cacheFile: string): MessageIndex {
   return index;
 }
 
-/** An index that serves what it holds, as one does when a file changes after the refresh that built its rows. */
-function withoutRefresh(index: MessageIndex): MessageIndex {
-  return {
-    refresh: async () => {},
-    candidates: (term) => index.candidates(term),
-  };
-}
-
 /** Searches `sessionsDir` with no state database, so the rollout files give the sessions. */
 function searchWith(
   sessionsDir: string,
@@ -73,17 +65,6 @@ function viaIndex(sessionsDir: string, term: string, index: MessageIndex) {
 
 function viaScan(sessionsDir: string, term: string) {
   return searchWith(sessionsDir, term, null);
-}
-
-function withScratch(body: (scratch: string) => Promise<void>) {
-  return async () => {
-    const scratch = mkdtempSync(join(tmpdir(), "codex-search-"));
-    try {
-      await body(scratch);
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
-    }
-  };
 }
 
 const jsonl = (records: readonly unknown[]) =>
@@ -124,114 +105,36 @@ function writeRollouts(scratch: string, files: Record<string, string>) {
 const ids = (results: { session: { id: string } }[]) =>
   results.map((result) => result.session.id);
 
-/** Terms that hit generated records in the ways that need care: escapes, quotes, the text after a NUL, the made-up text, and none. */
-const FIXED_TERMS = [
-  "%",
-  "_",
-  '"',
-  "'",
-  'say "quoted"',
-  "back\\slash",
-  "a_b",
-  "100%",
-  "src/shared",
-  "../relative",
-  "\\balpha",
-  "file\\b",
-  "\\bdelta\\b",
-  "byte",
-  "nul",
-  "nul\u0000byte",
-  "\u0000",
-  "tool_call: shell",
-  "tool_call",
-  "tool_result",
-  "[tool_result]",
-  "shell",
-  "unknown_tool",
-  '"command":',
-  "{}",
-  "e",
-  "zzzzqq",
-];
+const SCRATCH_PREFIX = "codex-search-";
 
-/** A seeded source of numbers in [0, 1). */
-function randoms(seed: number): () => number {
-  let state = Math.imul(seed + 1, 2654435761) >>> 0;
-  return () => {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    return state / 2 ** 32;
-  };
-}
-
-/** Substrings, in mixed case and sometimes between `\b`, of the text the generated files hold. */
-function substringTerms(
-  sessionsDir: string,
-  random: () => number,
-  count: number,
-): string[] {
-  const texts = readdirSync(sessionsDir, { recursive: true, encoding: "utf8" })
-    .filter((name) => name.endsWith(".jsonl"))
-    .flatMap((name) =>
-      readFileSync(join(sessionsDir, name), "utf8")
-        .split("\n")
-        .flatMap((line) => codexSearchedText(line) ?? []),
-    )
-    .filter((text) => text.length > 0);
-  if (texts.length === 0) return [];
-  return Array.from({ length: count }, () => {
-    const text = texts[Math.floor(random() * texts.length)] ?? "";
-    const length = 1 + Math.floor(random() * 12);
-    const start = Math.floor(random() * Math.max(1, text.length - length + 1));
-    const mixed = [...text.slice(start, start + length)]
-      .map((char, i) => (i % 2 === 0 ? char.toUpperCase() : char))
-      .join("");
-    const boundaries = Math.floor(random() * 4);
-    return `${boundaries & 1 ? "\\b" : ""}${mixed}${boundaries & 2 ? "\\b" : ""}`;
-  });
-}
-
-// Each history is searched with dozens of terms at every step, so fewer histories are run than elsewhere,
-// and each is given a timeout that a loaded machine still meets.
-const SEEDED_SEARCH_TIMEOUT_MS = 60_000;
-for (const seed of historySeeds().slice(0, 6)) {
-  test(
-    `index search equals scan search after every step (SEED=${seed})`,
-    withScratch(async (scratch) => {
-      const history = codexHistory(seed);
-      try {
-        const index = openIndex(join(scratch, "codex.sqlite"));
-        const random = randoms(seed);
-        let found = 0;
-        for (const step of history.steps) {
-          const state = step();
-          const terms = [
-            ...FIXED_TERMS,
-            ...state.words.map((planted) => planted.word.toUpperCase()),
-            ...substringTerms(history.sessionsDir, random, 8),
-          ];
-          for (const term of terms) {
-            const expected = await viaScan(history.sessionsDir, term);
-            found += expected.length;
-            expect({
-              step: state.description,
-              term,
-              results: await viaIndex(history.sessionsDir, term, index),
-            }).toEqual({
-              step: state.description,
-              term,
-              results: expected,
-            });
-          }
-        }
-        expect(found).toBeGreaterThan(0);
-      } finally {
-        history.dispose();
-      }
-    }),
-    SEEDED_SEARCH_TIMEOUT_MS,
-  );
-}
+searchParity({
+  scratchPrefix: SCRATCH_PREFIX,
+  history: (seed) => {
+    const history = codexHistory(seed);
+    return {
+      dir: history.sessionsDir,
+      steps: history.steps,
+      dispose: () => history.dispose(),
+    };
+  },
+  openIndex: (scratch) => openIndex(join(scratch, "codex.sqlite")),
+  viaIndex,
+  viaScan,
+  textOf: codexSearchedText,
+  extraFixedTerms: [
+    "\\balpha",
+    "file\\b",
+    "nul\u0000byte",
+    "\u0000",
+    "tool_call: shell",
+    "tool_call",
+    "tool_result",
+    "[tool_result]",
+    "shell",
+    "unknown_tool",
+    '"command":',
+  ],
+});
 
 test("the indexed text of every record kind is pinned; changing it needs a new version", () => {
   const lines = [
@@ -318,7 +221,7 @@ test("the indexed text of every record kind is pinned; changing it needs a new v
 
 test(
   "a file whose stamp is current is answered from its rows",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { sessionsDir, pathOf } = writeRollouts(scratch, {
       s1: sessionFile("s1", "zebra"),
     });
@@ -340,7 +243,7 @@ test(
 
 test(
   "a file appended after the refresh gives the scan's result",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { sessionsDir, paths, pathOf } = writeRollouts(scratch, {
       s1: sessionFile("s1", "zebra"),
       s2: sessionFile("s2", "other"),
@@ -358,7 +261,7 @@ test(
 
 test(
   "a file rewritten after the refresh gives the scan's result",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { sessionsDir, paths, pathOf } = writeRollouts(scratch, {
       s1: sessionFile("s1", "zebra"),
     });
@@ -376,7 +279,7 @@ test(
 
 test(
   "rows built under another version give the scan's result",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { sessionsDir, paths } = writeRollouts(scratch, {
       s1: sessionFile("s1", "zebra"),
     });
@@ -396,7 +299,7 @@ test(
 
 test(
   "a term with a non-ASCII character is scanned, whatever the rows say",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { sessionsDir } = writeRollouts(scratch, {
       s1: sessionFile("s1", "na\u00efve caf\u00e9"),
       s2: sessionFile("s2", "plain"),
@@ -419,7 +322,7 @@ test(
 
 test(
   "text after a NUL is found through the index",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { sessionsDir } = writeRollouts(scratch, {
       s1: sessionFile("s1", "before\u0000after"),
     });
@@ -433,7 +336,7 @@ test(
 
 test(
   "the made-up text of a tool call is a candidate the pick drops, as the scan does",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { sessionsDir } = writeRollouts(scratch, {
       s1: jsonl([
         sessionRecord("s1"),
@@ -461,7 +364,7 @@ test(
 
 test(
   "a cache that cannot be a database gives the scan's result",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { sessionsDir } = writeRollouts(scratch, {
       s1: sessionFile("s1", "zebra"),
       s2: sessionFile("s2", "Zebra crossing"),
@@ -486,7 +389,7 @@ test(
 
 test(
   "searching through the source keeps results in file order and finds every match",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { sessionsDir } = writeRollouts(scratch, {
       s1: sessionFile("s1", "zebra"),
       s2: sessionFile("s2", "nothing"),
