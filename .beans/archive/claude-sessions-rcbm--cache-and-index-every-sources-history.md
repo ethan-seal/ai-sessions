@@ -1,11 +1,11 @@
 ---
 # claude-sessions-rcbm
 title: Cache and index every source's history
-status: todo
+status: completed
 type: epic
 priority: normal
 created_at: 2026-12-01T20:48:26Z
-updated_at: 2026-12-03T16:40:02Z
+updated_at: 2026-12-03T17:14:52Z
 ---
 
 ## Review

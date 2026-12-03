@@ -1,11 +1,11 @@
 ---
 # claude-sessions-20z7
 title: Search OpenCode sessions through an index in the cache
-status: todo
+status: completed
 type: task
 priority: normal
 created_at: 2026-12-03T16:28:32Z
-updated_at: 2026-12-03T16:39:20Z
+updated_at: 2026-12-03T17:14:52Z
 parent: claude-sessions-rcbm
 blocked_by:
     - claude-sessions-xd0p
