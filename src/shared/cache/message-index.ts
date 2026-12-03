@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { from } from "functools";
 import type { ParsedSearchTerm, SearchMatchRole } from "../../domain/search";
 import { FILE_READ_CONCURRENCY } from "../fs";
-import { bufferLines, readFileBytes } from "../jsonl";
+import { bufferLines, readFileBytes, readFileFrom } from "../jsonl";
 import { type Attempt, type CacheHandle, openCacheDatabase } from "../sqlite";
 import { type Stamp, stampOf } from "./cache-db";
 
@@ -34,9 +34,11 @@ import { type Stamp, stampOf } from "./cache-db";
  * 3. Checked stamp: a file is answered from its rows only when their stored
  *    version is this build's and their stored size and mtime equal a stat
  *    taken after the candidate lines were read; with the stamp rule of
- *    `summary-store.ts` (a row's stamp is taken before the read it was built
- *    from), the rows and the lines read are then the file as it is. Anything
- *    else is scanned. Rows are written with their stamp in one transaction.
+ *    `summary-store.ts` (a file's stamp is the stat taken before the read of
+ *    the bytes from its last row on, which a file's rows are replaced from;
+ *    Same prefix below covers the bytes before), the rows and the lines read
+ *    are then the file as it is. Anything else is scanned. Rows are written
+ *    with their stamp in one transaction.
  *
  * Not covered: a match that exists only because `toLowerCase` turns a
  * non-ASCII character into ASCII (the Kelvin sign); a byte-order mark inside a
@@ -51,6 +53,33 @@ import { type Stamp, stampOf } from "./cache-db";
  * times). A row's rowid is its file's id times `ROWS_PER_FILE` plus the row's
  * place in the file, so a file's rows are one rowid range and replacing them
  * costs a range delete instead of a scan of the whole table.
+ *
+ * A file that has only grown is not read whole: `refresh` reads it from its
+ * last row's line and replaces the rows from that row on.
+ *
+ * Property: after `refresh`, a file's rows are those of a fresh index of its
+ * bytes, provided every change before its last row's offset leaves the file no
+ * larger than the size stored with that row or changes the text of the line at
+ * that offset.
+ *
+ * - Line-local: `textOf` takes one line, so appended bytes never change a row
+ *   before them.
+ * - Same prefix: growth past the size in the stamp `tail` read with the last
+ *   row, seen in the same read as that row's line, and that row's text
+ *   unchanged mean, under the proviso, that the bytes before its offset are
+ *   those its rows were built from. The last row is read again and replaced,
+ *   so the rows from it on come from the bytes as they are.
+ * - Rows it read: a writer whose rows include the last row read every byte
+ *   before it, so keeping the rows below it is right only while the last row
+ *   and the key's stamp and version are still the ones `tail` read; `extend`
+ *   checks both in its transaction.
+ *
+ * Not covered: what the proviso leaves out, such as an in-place rewrite then
+ * an append with no refresh between, or an omp title rewrite whose length
+ * change equals the distance from an earlier line with the last row's text.
+ * Accepted: omp's title is the one known rewrite before the end and needs that
+ * byte coincidence; the cost is missed matches in one file until the cache
+ * file is deleted.
  */
 
 const ROWS_PER_FILE = 2 ** 24;
@@ -75,6 +104,13 @@ export interface IndexedKey extends StoredStamp {
   locators: readonly number[];
 }
 
+/** A key's last row: its place among the key's rows, its locator and its stored text, with the stamp and version the key's rows were built under. */
+export interface KeyTail extends StoredStamp {
+  place: number;
+  locator: number;
+  text: string;
+}
+
 /**
  * The index with its keys opaque. A source gives each unit it indexes (a file,
  * a session) a key and a stamp, a string that differs whenever the unit's
@@ -86,6 +122,20 @@ export interface KeyedIndex {
   stamps(): ReadonlyMap<string, StoredStamp> | null;
   /** Replaces the key's rows with `rows`, and its stamp, in one transaction; a key whose rows cannot be stored is left unindexed. */
   store(key: string, stamp: string, rows: readonly IndexRow[]): void;
+  /** In one read, the key's stamp, version and last row, or null when the key has no row or the index cannot be read. */
+  tail(key: string): KeyTail | null;
+  /**
+   * Replaces the key's rows from `tail`'s place on with `rows`, and its stamp
+   * with `stamp`, in one transaction, only while the key's stamp, version and
+   * last row are still `tail`'s; otherwise writes nothing. A key whose rows
+   * cannot be stored is left unindexed.
+   */
+  extend(
+    key: string,
+    tail: KeyTail,
+    stamp: string,
+    rows: readonly IndexRow[],
+  ): void;
   /** Removes the keys and their rows. */
   drop(keys: readonly string[]): void;
   /**
@@ -207,6 +257,14 @@ export function openKeyedIndex(
       return read.ok ? read.value : null;
     },
     store: (key, stamp, rows) => storeRows(cache, key, stamp, version, rows),
+    tail(key) {
+      const read = cache.attempt((db) =>
+        db.transaction(() => readTail(db, key)?.tail ?? null)(),
+      );
+      return read.ok ? read.value : null;
+    },
+    extend: (key, tail, stamp, rows) =>
+      extendRows(cache, key, tail, stamp, rows),
     drop: (keys) => dropKeys(cache, keys),
     candidates(term) {
       const read = cache.attempt((db) => readCandidates(db, term));
@@ -246,12 +304,16 @@ function stampText(stamp: Stamp): string {
   return `${stamp.size}:${stamp.mtimeNs}`;
 }
 
+/** The stamp `stampText` wrote. */
+function parseStampText(text: string): Stamp {
+  const [size, mtimeNs = ""] = text.split(":");
+  return { size: Number(size), mtimeNs };
+}
+
 /** The file's stamp, as `stampText` wrote it, and its matching offsets. */
 function indexedFile(indexed: IndexedKey): IndexedFile {
-  const [size, mtimeNs = ""] = indexed.stamp.split(":");
   return {
-    size: Number(size),
-    mtimeNs,
+    ...parseStampText(indexed.stamp),
     version: indexed.version,
     offsets: indexed.locators,
   };
@@ -302,8 +364,12 @@ function matchingRows(db: Database, text: string): MatchRow[] {
     .all(`%${text.replace(/[\\%_]/g, "\\$&")}%`);
 }
 
-/** Never throws: a statement that fails leaves the files it concerned as they were, to be scanned. */
-async function refreshIndex(
+/**
+ * Brings the rows of each of `paths` up to date. Never throws: a statement
+ * that fails leaves the files it concerned as they were, to be scanned.
+ * Exported for tests, which give it a `keyed` that acts between its calls.
+ */
+export async function refreshIndex(
   keyed: KeyedIndex,
   paths: readonly string[],
   version: number,
@@ -328,9 +394,14 @@ async function refreshIndex(
     console.error("Indexing session history…");
   }
   await from(stale)
-    .mapConcurrent(({ path, stamp }) => indexFile(keyed, path, stamp, textOf), {
-      limit: FILE_READ_CONCURRENCY,
-    })
+    .mapConcurrent(
+      async ({ path, stamp }) => {
+        if (!(await extendFile(keyed, path, stamp, version, textOf))) {
+          await indexFile(keyed, path, stamp, textOf);
+        }
+      },
+      { limit: FILE_READ_CONCURRENCY },
+    )
     .toArray();
 
   const given = new Set(paths);
@@ -350,6 +421,60 @@ async function indexFile(
   // A file whose rows cannot be built stays unindexed.
   if (rows) keyed.store(path, stampText(stamp), rows);
   else keyed.drop([path]);
+}
+
+/**
+ * Replaces the rows of a file that has grown from its last row on, with those
+ * of its bytes from that row's line, read after `stamp` was taken. Gives false,
+ * having written nothing, when the file cannot be taken as grown (it has no
+ * row, rows of another version, is no larger than the size its rows were
+ * built from, or its last row's line reads differently or elsewhere) or cannot
+ * be read: the caller indexes it whole.
+ */
+async function extendFile(
+  keyed: KeyedIndex,
+  path: string,
+  stamp: Stamp,
+  version: number,
+  textOf: TextOf,
+): Promise<boolean> {
+  const tail = keyed.tail(path);
+  if (!tail || tail.version !== version) return false;
+  const bytes = await readFileFrom(path, tail.locator);
+  if (!bytes) return false;
+  if (tail.locator + bytes.length <= parseStampText(tail.stamp).size) {
+    return false;
+  }
+  // The last row's line is read first: unless it reads as the row says, the lines after it are not read.
+  const newline = bytes.indexOf(0x0a);
+  const lineEnd = newline === -1 ? bytes.length : newline;
+  const head = await messageRows(
+    bytes.subarray(0, lineEnd),
+    textOf,
+    tail.locator,
+  );
+  const [last] = head ?? [];
+  if (
+    head &&
+    (last?.locator !== tail.locator || storedText(last.text) !== tail.text)
+  ) {
+    return false;
+  }
+  const rest =
+    head && lineEnd < bytes.length
+      ? await messageRows(
+          bytes.subarray(lineEnd + 1),
+          textOf,
+          tail.locator + lineEnd + 1,
+        )
+      : [];
+  // A file whose rows cannot be built stays unindexed.
+  if (!head || !rest) {
+    keyed.drop([path]);
+    return true;
+  }
+  keyed.extend(path, tail, stampText(stamp), [...head, ...rest]);
+  return true;
 }
 
 /** The text as the index stores it: NUL is where `LIKE` stops reading, and U+FFFD is in no ASCII term. */
@@ -409,6 +534,68 @@ function writeRows(
       message.locator,
     );
   });
+}
+
+/** The key's id and last row, or null when it has no row; read inside a transaction. */
+function readTail(
+  db: Database,
+  key: string,
+): { id: number; tail: KeyTail } | null {
+  const file = db
+    .query<KeyRow, [string]>(
+      "SELECT id, key, stamp, version FROM message_files WHERE key = ?",
+    )
+    .get(key);
+  if (!file) return null;
+  const last = db
+    .query<{ place: number; locator: number; text: string }, [number]>(
+      `SELECT rowid - ?1 * ${ROWS_PER_FILE} AS place, locator, text FROM messages
+       WHERE rowid >= ?1 * ${ROWS_PER_FILE} AND rowid < (?1 + 1) * ${ROWS_PER_FILE}
+       ORDER BY rowid DESC LIMIT 1`,
+    )
+    .get(file.id);
+  if (!last) return null;
+  return {
+    id: file.id,
+    tail: { stamp: file.stamp, version: file.version, ...last },
+  };
+}
+
+function extendRows(
+  cache: CacheHandle,
+  key: string,
+  tail: KeyTail,
+  stamp: string,
+  rows: readonly IndexRow[],
+): void {
+  // More rows than a key's rowid range holds cannot be stored.
+  const stored: Attempt<void> =
+    tail.place + rows.length > ROWS_PER_FILE
+      ? { ok: false }
+      : cache.attempt((db) =>
+          db
+            .transaction(() => {
+              const current = readTail(db, key);
+              if (!current || !sameTail(current.tail, tail)) return;
+              db.query("UPDATE message_files SET stamp = ? WHERE id = ?").run(
+                stamp,
+                current.id,
+              );
+              writeRows(db, current.id, rows, tail.place);
+            })
+            .immediate(),
+        );
+  if (!stored.ok) dropKeys(cache, [key]);
+}
+
+function sameTail(a: KeyTail, b: KeyTail): boolean {
+  return (
+    a.stamp === b.stamp &&
+    a.version === b.version &&
+    a.place === b.place &&
+    a.locator === b.locator &&
+    a.text === b.text
+  );
 }
 
 function dropKeys(cache: CacheHandle, keys: readonly string[]): void {

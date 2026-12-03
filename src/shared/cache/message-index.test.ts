@@ -1,6 +1,6 @@
-import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import {
+  appendFileSync,
   mkdtempSync,
   rmSync,
   truncateSync,
@@ -9,7 +9,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openMessageIndex } from "./message-index";
+import {
+  openKeyedIndex,
+  openMessageIndex,
+  refreshIndex,
+  type TextOf,
+} from "./message-index";
+import { type DumpedRow, dumpRows } from "./message-index-fixture";
 
 const MEGABYTE = 1024 * 1024;
 
@@ -65,29 +71,6 @@ test("the indexing notice does not show for three small files", async () => {
 test("the indexing notice does not show for 100 small files", async () => {
   expect(await noticeFor(makeFiles(100, 10))).toEqual([]);
 });
-
-interface DumpedRow {
-  key: string;
-  rowid: number;
-  offset: number;
-  text: string;
-}
-
-/** Every row of the index, read straight from the database. */
-function dumpRows(cacheFile: string): DumpedRow[] {
-  const db = new Database(cacheFile, { readonly: true });
-  try {
-    return db
-      .query<DumpedRow, []>(
-        `SELECT f.key AS key, m.rowid AS rowid, m.locator AS offset, m.text AS text
-         FROM messages m JOIN message_files f ON f.id = m.rowid / 16777216
-         ORDER BY m.rowid`,
-      )
-      .all();
-  } finally {
-    db.close();
-  }
-}
 
 /** A line is its own text; blank lines and lines starting with `#` have none. */
 const lineText = (line: string): string | null =>
@@ -165,4 +148,184 @@ test("a file whose first line was rewritten longer and then grown is indexed who
   );
   expect(rows.map((row) => row.text)).toEqual(["alpha", "bravo", "charlie"]);
   expect(rows).toEqual(fresh);
+});
+
+/** `lineText` that records the lines it is given. */
+function recording(): { textOf: TextOf; lines: string[] } {
+  const lines: string[] = [];
+  return {
+    lines,
+    textOf: (line) => {
+      lines.push(line);
+      return lineText(line);
+    },
+  };
+}
+
+/** `count` lines `line 1` … `line <count>`, each ended by a newline. */
+const numbered = (count: number, first = 1) =>
+  Array.from({ length: count }, (_, i) => `line ${first + i}\n`).join("");
+
+test("a file that grew is read from its last row's line only", async () => {
+  const path = join(scratch, "session.jsonl");
+  const cacheFile = join(scratch, "index.sqlite");
+  const { textOf, lines } = recording();
+  const index = openMessageIndex(cacheFile, 1, textOf);
+  if (!index) throw new Error("index did not open");
+  writeFileSync(path, numbered(50));
+  await index.refresh([path]);
+
+  lines.length = 0;
+  appendFileSync(path, numbered(2, 51));
+  await index.refresh([path]);
+  expect(lines.filter((line) => line !== "")).toEqual([
+    "line 50",
+    "line 51",
+    "line 52",
+  ]);
+  const rows = dumpRows(cacheFile);
+  expect(rows).toHaveLength(52);
+  expect(rows).toEqual(await freshRows(path));
+});
+
+test("a file whose last row's line holds a NUL is read from that line only", async () => {
+  const path = join(scratch, "session.jsonl");
+  const cacheFile = join(scratch, "index.sqlite");
+  const { textOf, lines } = recording();
+  const index = openMessageIndex(cacheFile, 1, textOf);
+  if (!index) throw new Error("index did not open");
+  writeFileSync(path, `${numbered(5)}nul\0line\n`);
+  await index.refresh([path]);
+
+  lines.length = 0;
+  appendFileSync(path, "after\n");
+  await index.refresh([path]);
+  expect(lines.filter((line) => line !== "")).toEqual(["nul\0line", "after"]);
+  const rows = dumpRows(cacheFile);
+  expect(rows.map((row) => row.text)).toEqual([
+    "line 1",
+    "line 2",
+    "line 3",
+    "line 4",
+    "line 5",
+    "nul\uFFFDline",
+    "after",
+  ]);
+  expect(rows).toEqual(await freshRows(path));
+});
+
+test("a file indexed with no rows is indexed whole when it grows", async () => {
+  const path = join(scratch, "session.jsonl");
+  const cacheFile = join(scratch, "index.sqlite");
+  const { textOf, lines } = recording();
+  const index = openMessageIndex(cacheFile, 1, textOf);
+  if (!index) throw new Error("index did not open");
+  writeFileSync(path, "# one\n# two\n");
+  await index.refresh([path]);
+  expect(dumpRows(cacheFile)).toEqual([]);
+
+  lines.length = 0;
+  appendFileSync(path, "alpha\n");
+  await index.refresh([path]);
+  expect(lines.filter((line) => line !== "")).toEqual([
+    "# one",
+    "# two",
+    "alpha",
+  ]);
+  expect(dumpRows(cacheFile)).toEqual(await freshRows(path));
+});
+
+test("extend writes nothing when the file was refreshed after its tail was read", async () => {
+  const path = join(scratch, "session.jsonl");
+  const cacheFile = join(scratch, "index.sqlite");
+  const keyed = openKeyedIndex(cacheFile, 1);
+  const index = openMessageIndex(cacheFile, 1, lineText);
+  if (!keyed || !index) throw new Error("index did not open");
+  writeFileSync(path, numbered(3));
+  await index.refresh([path]);
+  const tail = keyed.tail(path);
+  if (!tail) throw new Error("no tail");
+  expect(tail).toMatchObject({ place: 2, locator: 14, text: "line 3" });
+
+  appendFileSync(path, numbered(1, 4));
+  await index.refresh([path]);
+  const refreshed = dumpRows(cacheFile);
+  keyed.extend(path, tail, "0:0", [
+    { text: "intruder", locator: tail.locator },
+  ]);
+  expect(dumpRows(cacheFile)).toEqual(refreshed);
+  expect(refreshed).toEqual(await freshRows(path));
+  expect(keyed.tail(path)?.stamp).not.toBe("0:0");
+});
+
+test("a file rewritten no larger than the size its tail was read with is indexed whole", async () => {
+  const path = join(scratch, "session.jsonl");
+  const cacheFile = join(scratch, "index.sqlite");
+  const keyed = openKeyedIndex(cacheFile, 1);
+  const index = openMessageIndex(cacheFile, 1, lineText);
+  if (!keyed || !index) throw new Error("index did not open");
+  writeFileSync(path, "alpha\nbravo\n");
+  await index.refresh([path]);
+  appendFileSync(path, "charlie\n");
+
+  // After `refreshIndex` stats the grown file and reads its tail, the file is replaced by one of the tail's size.
+  const rewriting = {
+    ...keyed,
+    tail: (key: string) => {
+      const tail = keyed.tail(key);
+      writeFileSync(path, "ALPHA\nbravo\n");
+      return tail;
+    },
+  };
+  await refreshIndex(rewriting, [path], 1, lineText);
+  const rows = dumpRows(cacheFile);
+  expect(rows.map((row) => row.text)).toEqual(["ALPHA", "bravo"]);
+  expect(rows).toEqual(await freshRows(path));
+});
+
+test("a file whose appended line makes textOf throw is left unindexed", async () => {
+  const path = join(scratch, "session.jsonl");
+  const cacheFile = join(scratch, "index.sqlite");
+  const index = openMessageIndex(cacheFile, 1, (line) => {
+    if (line === "explode") throw new Error("bad record");
+    return lineText(line);
+  });
+  if (!index) throw new Error("index did not open");
+  writeFileSync(path, numbered(3));
+  await index.refresh([path]);
+  expect(dumpRows(cacheFile)).toHaveLength(3);
+
+  appendFileSync(path, "explode\n");
+  await index.refresh([path]);
+  expect(dumpRows(cacheFile)).toEqual([]);
+});
+
+test("a file deleted after its stat leaves the other files refreshed", async () => {
+  const doomed = join(scratch, "doomed.jsonl");
+  const grown = join(scratch, "grown.jsonl");
+  const cacheFile = join(scratch, "index.sqlite");
+  const keyed = openKeyedIndex(cacheFile, 1);
+  const index = openMessageIndex(cacheFile, 1, lineText);
+  if (!keyed || !index) throw new Error("index did not open");
+  writeFileSync(doomed, numbered(2));
+  writeFileSync(grown, numbered(2));
+  await index.refresh([doomed, grown]);
+  const before = dumpRows(cacheFile).filter((row) => row.key === doomed);
+  appendFileSync(doomed, numbered(1, 3));
+  appendFileSync(grown, numbered(1, 3));
+
+  const deleting = {
+    ...keyed,
+    tail: (key: string) => {
+      const tail = keyed.tail(key);
+      if (key === doomed) rmSync(doomed);
+      return tail;
+    },
+  };
+  await refreshIndex(deleting, [doomed, grown], 1, lineText);
+  const rows = dumpRows(cacheFile);
+  expect(rows.filter((row) => row.key === doomed)).toEqual(before);
+  expect(
+    rows.filter((row) => row.key === grown).map((row) => row.text),
+  ).toEqual(["line 1", "line 2", "line 3"]);
 });

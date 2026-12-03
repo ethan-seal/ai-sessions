@@ -17,6 +17,7 @@ import {
   type MessageIndex,
   openMessageIndex,
 } from "../../shared/cache/message-index";
+import { dumpRows } from "../../shared/cache/message-index-fixture";
 import type { SummaryStore } from "../../shared/cache/summary-store";
 import { historySeeds } from "../../shared/generated-history";
 import { ompHistory } from "./generated-history";
@@ -451,5 +452,77 @@ test(
     expect(await source.search(parseTerm("zebra"))).toEqual(expected);
     // The second search is answered from the rows.
     expect(await source.search(parseTerm("zebra"))).toEqual(expected);
+  }),
+);
+
+/** The rows a fresh index of `path` holds. */
+async function freshRows(scratch: string, path: string) {
+  const cacheFile = join(scratch, "fresh.sqlite");
+  rmSync(cacheFile, { force: true });
+  await openIndex(cacheFile).refresh([path]);
+  return dumpRows(cacheFile);
+}
+
+test(
+  "a title rewritten at the same size and then appended to is read from the last row on",
+  withScratch(async (scratch) => {
+    const path = join(scratch, "session.jsonl");
+    const cacheFile = join(scratch, "omp.sqlite");
+    const read: string[] = [];
+    const index = openMessageIndex(cacheFile, MESSAGE_INDEX_VERSION, (line) => {
+      read.push(line);
+      return ompSearchedText(line);
+    });
+    if (!index) throw new Error("index did not open");
+    const title = (text: string) => ({ type: "title", title: text });
+    const first = userRecord("alpha");
+    const second = userRecord("bravo");
+    writeFileSync(path, jsonl([title("Old"), sessionRecord("s1"), first]));
+    await index.refresh([path]);
+
+    writeFileSync(path, jsonl([title("New"), sessionRecord("s1"), first]));
+    appendFileSync(path, jsonl([second]));
+    read.length = 0;
+    await index.refresh([path]);
+    expect(read.filter((line) => line !== "")).toEqual([
+      JSON.stringify(first),
+      JSON.stringify(second),
+    ]);
+    const rows = dumpRows(cacheFile);
+    expect(rows.map((row) => row.text)).toEqual(["alpha", "bravo"]);
+    expect(rows).toEqual(await freshRows(scratch, path));
+  }),
+);
+
+test(
+  "a title rewritten at a new size and then appended to is indexed whole",
+  withScratch(async (scratch) => {
+    const path = join(scratch, "session.jsonl");
+    const cacheFile = join(scratch, "omp.sqlite");
+    const read: string[] = [];
+    const index = openMessageIndex(cacheFile, MESSAGE_INDEX_VERSION, (line) => {
+      read.push(line);
+      return ompSearchedText(line);
+    });
+    if (!index) throw new Error("index did not open");
+    const title = (text: string) => ({ type: "title", title: text });
+    const first = userRecord("alpha");
+    const second = userRecord("bravo");
+    writeFileSync(path, jsonl([title("Old"), sessionRecord("s1"), first]));
+    await index.refresh([path]);
+
+    writeFileSync(
+      path,
+      jsonl([title("A much longer title"), sessionRecord("s1"), first, second]),
+    );
+    read.length = 0;
+    await index.refresh([path]);
+    // Every line is read: the file is indexed whole.
+    expect(read).toEqual(
+      expect.arrayContaining(readFileSync(path, "utf8").trimEnd().split("\n")),
+    );
+    const rows = dumpRows(cacheFile);
+    expect(rows.map((row) => row.text)).toEqual(["alpha", "bravo"]);
+    expect(rows).toEqual(await freshRows(scratch, path));
   }),
 );
