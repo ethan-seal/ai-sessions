@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import {
   appendFileSync,
@@ -8,6 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseTerm } from "../../domain/search";
@@ -15,32 +15,13 @@ import {
   indexCanAnswer,
   openMessageIndex,
 } from "../../shared/cache/message-index";
+import {
+  type DumpedRow,
+  dumpRows,
+} from "../../shared/cache/message-index-fixture";
 import { historySeeds } from "../../shared/generated-history";
 import { claudeHistory } from "./generated-history";
 import { getClaudeJsonlPaths, searchedText } from "./index";
-
-interface DumpedRow {
-  path: string;
-  rowid: number;
-  offset: number;
-  text: string;
-}
-
-/** Every row of the index, read straight from the database. */
-function dumpRows(cacheFile: string): DumpedRow[] {
-  const db = new Database(cacheFile, { readonly: true });
-  try {
-    return db
-      .query<DumpedRow, []>(
-        `SELECT f.key AS path, m.rowid AS rowid, m.locator AS offset, m.text AS text
-         FROM messages m JOIN message_files f ON f.id = m.rowid / 16777216
-         ORDER BY m.rowid`,
-      )
-      .all();
-  } finally {
-    db.close();
-  }
-}
 
 /** The rows a file should have, worked out here from its bytes: `\n` ends a line, and every generated line is ASCII or escaped JSON. */
 function expectedRows(path: string): { offset: number; text: string }[] {
@@ -92,12 +73,12 @@ for (const seed of historySeeds()) {
             );
           checked += expected.length;
           const byPathThenOffset = (a: DumpedRow, b: DumpedRow) =>
-            a.path === b.path ? a.offset - b.offset : a.path < b.path ? -1 : 1;
+            a.key === b.key ? a.offset - b.offset : a.key < b.key ? -1 : 1;
           expect({
             step: state.description,
             rows: dumpRows(cacheFile)
               .sort(byPathThenOffset)
-              .map(({ path, offset, text }) => ({ path, offset, text })),
+              .map(({ key, offset, text }) => ({ path: key, offset, text })),
           }).toEqual({
             step: state.description,
             rows: expected,
@@ -125,7 +106,7 @@ test(
     await index.refresh([first, second]);
     const before = dumpRows(cacheFile);
     const rowsOf = (rows: DumpedRow[], path: string) =>
-      rows.filter((row) => row.path === path);
+      rows.filter((row) => row.key === path);
     expect(before.map((row) => row.text).sort()).toEqual([
       "alpha",
       "bravo",
@@ -159,7 +140,7 @@ test(
     if (!index) throw new Error("index did not open");
     await index.refresh([first, second]);
     await index.refresh([second]);
-    expect(dumpRows(cacheFile).map((row) => row.path)).toEqual([second]);
+    expect(dumpRows(cacheFile).map((row) => row.key)).toEqual([second]);
     expect([...(index.candidates(parseTerm("alpha"))?.keys() ?? [])]).toEqual([
       second,
     ]);
