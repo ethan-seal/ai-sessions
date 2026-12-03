@@ -346,10 +346,15 @@ async function indexFile(
 ): Promise<void> {
   const bytes = await readFileBytes(path);
   if (!bytes) return;
-  const rows = await messageRows(bytes, textOf);
+  const rows = await messageRows(bytes, textOf, 0);
   // A file whose rows cannot be built stays unindexed.
   if (rows) keyed.store(path, stampText(stamp), rows);
   else keyed.drop([path]);
+}
+
+/** The text as the index stores it: NUL is where `LIKE` stops reading, and U+FFFD is in no ASCII term. */
+function storedText(text: string): string {
+  return text.replaceAll("\0", "\uFFFD");
 }
 
 function storeRows(
@@ -375,26 +380,35 @@ function storeRows(
                 )
                 .get(key, stamp, version);
               if (!row) throw new Error("key row not returned");
-              removeRows(db, row.id);
-              const insert = db.query<
-                unknown,
-                [id: number, place: number, text: string, locator: number]
-              >(
-                `INSERT INTO messages (rowid, text, locator) VALUES (?1 * ${ROWS_PER_FILE} + ?2, ?3, ?4)`,
-              );
-              rows.forEach((message, place) => {
-                insert.run(
-                  row.id,
-                  place,
-                  // NUL is where `LIKE` stops reading; U+FFFD is in no ASCII term.
-                  message.text.replaceAll("\0", "\uFFFD"),
-                  message.locator,
-                );
-              });
+              writeRows(db, row.id, rows, 0);
             })
             .immediate(),
         );
   if (!stored.ok) dropKeys(cache, [key]);
+}
+
+/** Deletes the key's rows from place `firstPlace` on and inserts `rows` from there. Runs inside the caller's transaction. */
+function writeRows(
+  db: Database,
+  id: number,
+  rows: readonly IndexRow[],
+  firstPlace: number,
+): void {
+  removeRows(db, id, firstPlace);
+  const insert = db.query<
+    unknown,
+    [id: number, place: number, text: string, locator: number]
+  >(
+    `INSERT INTO messages (rowid, text, locator) VALUES (?1 * ${ROWS_PER_FILE} + ?2, ?3, ?4)`,
+  );
+  rows.forEach((message, index) => {
+    insert.run(
+      id,
+      firstPlace + index,
+      storedText(message.text),
+      message.locator,
+    );
+  });
 }
 
 function dropKeys(cache: CacheHandle, keys: readonly string[]): void {
@@ -415,31 +429,34 @@ function dropKeys(cache: CacheHandle, keys: readonly string[]): void {
   );
 }
 
-function removeRows(db: Database, id: number): void {
+/** Deletes the key's rows from place `firstPlace` on. */
+function removeRows(db: Database, id: number, firstPlace: number): void {
   db.query(
-    `DELETE FROM messages WHERE rowid >= ?1 * ${ROWS_PER_FILE} AND rowid < (?1 + 1) * ${ROWS_PER_FILE}`,
-  ).run(id);
+    `DELETE FROM messages WHERE rowid >= ?1 * ${ROWS_PER_FILE} + ?2 AND rowid < (?1 + 1) * ${ROWS_PER_FILE}`,
+  ).run(id, firstPlace);
 }
 
 function removeFile(db: Database, id: number): void {
-  removeRows(db, id);
+  removeRows(db, id, 0);
   db.query("DELETE FROM message_files WHERE id = ?").run(id);
 }
 
 /**
  * The rows of a file's lines, split as `bufferLines` splits them, each with
- * its line's byte offset; null when `textOf` fails on a line.
+ * its line's byte offset plus `start`; null when `textOf` fails on a line.
+ * `bytes` are the file's bytes from offset `start`.
  */
 async function messageRows(
   bytes: Buffer,
   textOf: TextOf,
+  start: number,
 ): Promise<IndexRow[] | null> {
   const rows: IndexRow[] = [];
   let offset = 0;
   try {
     for await (const line of bufferLines(bytes)) {
       const text = textOf(line);
-      if (text !== null) rows.push({ text, locator: offset });
+      if (text !== null) rows.push({ text, locator: start + offset });
       // Lines are the stretches between `\n`, and the line's decoded length may differ from its bytes.
       const newline = bytes.indexOf(0x0a, offset);
       offset = newline === -1 ? bytes.length : newline + 1;

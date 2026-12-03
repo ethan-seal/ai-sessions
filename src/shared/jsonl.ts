@@ -13,6 +13,36 @@ export async function readFileBytes(filePath: string): Promise<Buffer | null> {
   }
 }
 
+/** The bytes of a file from byte offset `start` to its end, or null if it cannot be read. */
+export async function readFileFrom(
+  filePath: string,
+  start: number,
+): Promise<Buffer | null> {
+  try {
+    const file = await open(filePath, "r");
+    try {
+      const { size } = await file.stat();
+      const bytes = Buffer.allocUnsafe(Math.max(size - start, 0));
+      let filled = 0;
+      while (filled < bytes.length) {
+        const { bytesRead } = await file.read(
+          bytes,
+          filled,
+          bytes.length - filled,
+          start + filled,
+        );
+        if (bytesRead === 0) break;
+        filled += bytesRead;
+      }
+      return bytes.subarray(0, filled);
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The lines of a buffer, decoded lazily a chunk at a time, so a consumer that
  * stops early (`find`) never decodes the rest.
