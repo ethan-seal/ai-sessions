@@ -1,11 +1,11 @@
 ---
 # claude-sessions-xd0p
 title: OpenCode sessions made after OpenCode 2 migrates its database are missing from list and search
-status: todo
+status: completed
 type: bug
 priority: high
 created_at: 2026-12-03T16:28:01Z
-updated_at: 2026-12-03T16:38:37Z
+updated_at: 2026-12-03T17:02:29Z
 ---
 
 ## Review
