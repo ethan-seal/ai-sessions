@@ -37,36 +37,55 @@ interface OpencodePartRow {
   data: string;
 }
 
-/** Text of the earliest user message in session `s`; shared by listing and search. */
-const FIRST_MESSAGE_SQL = `(
-  SELECT json_extract(p.data, '$.text')
+/**
+ * Every text of a message in OpenCode's `message` and `part` tables, one row
+ * each: `session_id`, the message's `role`, `message_order` and `part_order`
+ * (which order the texts of a session read in) and the `text`.
+ */
+const TEXT_ROWS_SQL = `
+  SELECT
+    m.session_id AS session_id,
+    json_extract(m.data, '$.role') AS role,
+    m.time_created AS message_order,
+    p.time_created AS part_order,
+    json_extract(p.data, '$.text') AS text
   FROM message m
   JOIN part p ON p.message_id = m.id
-  WHERE m.session_id = s.id
-    AND json_extract(m.data, '$.role') = 'user'
-    AND json_extract(p.data, '$.type') = 'text'
-  ORDER BY m.time_created ASC, p.time_created ASC
+  WHERE json_extract(p.data, '$.type') = 'text'`;
+
+/** Text of the earliest user message in session `s`; shared by listing and search. */
+const FIRST_MESSAGE_SQL = `(
+  SELECT t.text
+  FROM (${TEXT_ROWS_SQL}) t
+  WHERE t.session_id = s.id
+    AND t.role = 'user'
+  ORDER BY t.message_order ASC, t.part_order ASC
   LIMIT 1
 )`;
 
-export const opencodeSource: SessionSource = {
-  source: "opencode",
-  async discoverSessions() {
-    return discoverOpencodeSessions();
-  },
-  async search(term) {
-    return searchOpencodeSessions(term);
-  },
-  async loadTranscript(session) {
-    return loadOpencodeTranscript(session);
-  },
-  async getResumeTarget(session) {
-    return getOpencodeResumeTarget(session);
-  },
-};
+export const opencodeSource: SessionSource = createOpencodeSource(OPENCODE_DB);
 
-export function discoverOpencodeSessions(): SessionSummary[] {
-  const rows = readOpencodeRows((db) =>
+/** An OpenCode source over the database at `file`. */
+export function createOpencodeSource(file: string): SessionSource {
+  return {
+    source: "opencode",
+    async discoverSessions() {
+      return discoverOpencodeSessions(file);
+    },
+    async search(term) {
+      return searchOpencodeSessions(file, term);
+    },
+    async loadTranscript(session) {
+      return loadOpencodeTranscript(file, session);
+    },
+    async getResumeTarget(session) {
+      return getOpencodeResumeTarget(session);
+    },
+  };
+}
+
+function discoverOpencodeSessions(file: string): SessionSummary[] {
+  const rows = readOpencodeRows(file, (db) =>
     db
       .query<OpencodeSessionRow, []>(`
       SELECT
@@ -86,8 +105,11 @@ export function discoverOpencodeSessions(): SessionSummary[] {
   return rows.filter((row) => row.first_message).map(sessionFromRow);
 }
 
-export function searchOpencodeSessions(term: ParsedSearchTerm): SearchResult[] {
-  const rows = readOpencodeRows((db) =>
+function searchOpencodeSessions(
+  file: string,
+  term: ParsedSearchTerm,
+): SearchResult[] {
+  const rows = readOpencodeRows(file, (db) =>
     db
       .query<OpencodeSearchRow, { $pattern: string }>(`
       SELECT
@@ -97,14 +119,12 @@ export function searchOpencodeSessions(term: ParsedSearchTerm): SearchResult[] {
         s.time_created,
         s.time_updated,
         ${FIRST_MESSAGE_SQL} as first_message,
-        json_extract(m.data, '$.role') as match_role,
-        json_extract(p.data, '$.text') as match_text
+        t.role as match_role,
+        t.text as match_text
       FROM session s
-      JOIN message m ON m.session_id = s.id
-      JOIN part p ON p.message_id = m.id
+      JOIN (${TEXT_ROWS_SQL}) t ON t.session_id = s.id
       WHERE s.time_archived IS NULL
-        AND json_extract(p.data, '$.type') = 'text'
-        AND json_extract(p.data, '$.text') LIKE $pattern
+        AND t.text LIKE $pattern
       GROUP BY s.id
       ORDER BY s.time_updated DESC
     `)
@@ -127,8 +147,11 @@ export function searchOpencodeSessions(term: ParsedSearchTerm): SearchResult[] {
   });
 }
 
-export function loadOpencodeTranscript(session: SessionSummary): Transcript {
-  const read = readForeignDatabase(OPENCODE_DB, (db) => ({
+function loadOpencodeTranscript(
+  file: string,
+  session: SessionSummary,
+): Transcript {
+  const read = readForeignDatabase(file, (db) => ({
     messages: db
       .query<OpencodeMessageRow, { $sessionId: string }>(`
       SELECT id, data, time_created
@@ -161,7 +184,7 @@ export function loadOpencodeTranscript(session: SessionSummary): Transcript {
   };
 }
 
-export function getOpencodeResumeTarget(session: SessionSummary): ResumeTarget {
+function getOpencodeResumeTarget(session: SessionSummary): ResumeTarget {
   return {
     source: "opencode",
     executable: "opencode",
@@ -175,8 +198,11 @@ export function getOpencodeResumeTarget(session: SessionSummary): ResumeTarget {
  * cannot be read there are none and, unless the file is missing, the reason is
  * said on stderr: the sessions are left out of the output, and that is not silent.
  */
-function readOpencodeRows<Row>(read: (db: Database) => Row[]): Row[] {
-  const result = readForeignDatabase(OPENCODE_DB, read);
+function readOpencodeRows<Row>(
+  file: string,
+  read: (db: Database) => Row[],
+): Row[] {
+  const result = readForeignDatabase(file, read);
   if (result.ok) return result.value;
   if (result.failure.kind === "failed") {
     console.error(
