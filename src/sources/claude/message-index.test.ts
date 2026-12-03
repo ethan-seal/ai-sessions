@@ -32,7 +32,7 @@ function dumpRows(cacheFile: string): DumpedRow[] {
   try {
     return db
       .query<DumpedRow, []>(
-        `SELECT f.path AS path, m.rowid AS rowid, m.line_offset AS offset, m.text AS text
+        `SELECT f.key AS path, m.rowid AS rowid, m.locator AS offset, m.text AS text
          FROM messages m JOIN message_files f ON f.id = m.rowid / 16777216
          ORDER BY m.rowid`,
       )

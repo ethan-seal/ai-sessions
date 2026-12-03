@@ -3,7 +3,7 @@ import { from } from "functools";
 import type { ParsedSearchTerm, SearchMatchRole } from "../../domain/search";
 import { FILE_READ_CONCURRENCY } from "../fs";
 import { bufferLines, readFileBytes } from "../jsonl";
-import { type CacheHandle, openCacheDatabase } from "../sqlite";
+import { type Attempt, type CacheHandle, openCacheDatabase } from "../sqlite";
 import { type Stamp, stampOf } from "./cache-db";
 
 /**
@@ -58,6 +58,43 @@ const ROWS_PER_FILE = 2 ** 24;
 const NOTICE_FILES = 100;
 const NOTICE_BYTES = 100 * 1024 * 1024;
 
+/** One row of the index: the text search tests in a record, and a number that finds the record again in its source (for a file, the line's byte offset). */
+export interface IndexRow {
+  text: string;
+  locator: number;
+}
+
+/** What the index stored for one key: the stamp and version its rows were built under. */
+export interface StoredStamp {
+  stamp: string;
+  version: number;
+}
+
+/** What the index holds for one key: its stored stamp and the locators of the rows matching a term, in row order. */
+export interface IndexedKey extends StoredStamp {
+  locators: readonly number[];
+}
+
+/**
+ * The index with its keys opaque. A source gives each unit it indexes (a file,
+ * a session) a key and a stamp, a string that differs whenever the unit's
+ * text may have; rows are stored with the stamp and read back with it, and the
+ * source compares stamps (`isCurrent`). Never throws.
+ */
+export interface KeyedIndex {
+  /** Every key's stored stamp and version, or null when they cannot be read. */
+  stamps(): ReadonlyMap<string, StoredStamp> | null;
+  /** Replaces the key's rows with `rows`, and its stamp, in one transaction; a key whose rows cannot be stored is left unindexed. */
+  store(key: string, stamp: string, rows: readonly IndexRow[]): void;
+  /** Removes the keys and their rows. */
+  drop(keys: readonly string[]): void;
+  /**
+   * In one read, every key's stamp and the locators of its rows that
+   * `LIKE`-contain the term's text, or null when the index cannot answer.
+   */
+  candidates(term: ParsedSearchTerm): ReadonlyMap<string, IndexedKey> | null;
+}
+
 /** What the index holds for one file: the stamp its rows were built from and the offsets of the rows matching a term. */
 export interface IndexedFile extends Stamp {
   version: number;
@@ -92,35 +129,90 @@ export function indexCanAnswer(term: ParsedSearchTerm): boolean {
   });
 }
 
-interface FileRow {
+interface KeyRow {
   id: number;
-  path: string;
-  size: number;
-  mtime_ns: string;
+  key: string;
+  stamp: string;
   version: number;
 }
 
-const FILES_SQL = "SELECT id, path, size, mtime_ns, version FROM message_files";
+const KEYS_SQL = "SELECT id, key, stamp, version FROM message_files";
 
 interface MatchRow {
   id: number;
-  offset: number;
+  locator: number;
 }
 
+/** Rows built by a release that keyed files by `path`, `size` and `mtime_ns` are dropped with their tables, and built again. */
 function createIndex(db: Database): void {
-  db.run(`CREATE TABLE IF NOT EXISTS message_files (
-    id INTEGER PRIMARY KEY,
-    path TEXT NOT NULL UNIQUE,
-    size INTEGER NOT NULL,
-    mtime_ns TEXT NOT NULL,
-    version INTEGER NOT NULL
-  )`);
-  db.run(`CREATE VIRTUAL TABLE IF NOT EXISTS messages USING fts5(
-    text,
-    line_offset UNINDEXED,
-    tokenize = 'trigram',
-    detail = none
-  )`);
+  db.transaction(() => {
+    const keyedByPath = db
+      .query<unknown, []>(
+        "SELECT 1 FROM pragma_table_info('message_files') WHERE name = 'path'",
+      )
+      .get();
+    if (keyedByPath) {
+      db.run("DROP TABLE message_files");
+      db.run("DROP TABLE IF EXISTS messages");
+    }
+    db.run(`CREATE TABLE IF NOT EXISTS message_files (
+      id INTEGER PRIMARY KEY,
+      key TEXT NOT NULL UNIQUE,
+      stamp TEXT NOT NULL,
+      version INTEGER NOT NULL
+    )`);
+    db.run(`CREATE VIRTUAL TABLE IF NOT EXISTS messages USING fts5(
+      text,
+      locator UNINDEXED,
+      tokenize = 'trigram',
+      detail = none
+    )`);
+  }).immediate();
+}
+
+/** Whether `stored` was built under this `version` from this `stamp`. */
+export function isCurrent(
+  stored: StoredStamp | undefined,
+  stamp: string,
+  version: number,
+): boolean {
+  return stored?.version === version && stored.stamp === stamp;
+}
+
+/**
+ * The keyed index in the database at `file`, or null when that cannot be
+ * used. `version` is the index version: rows are stored under it, and a source
+ * bumps it whenever what it indexes for a unit changes.
+ */
+export function openKeyedIndex(
+  file: string,
+  version: number,
+): KeyedIndex | null {
+  const cache = openCacheDatabase(file, createIndex);
+  if (!cache) return null;
+  return {
+    stamps() {
+      const read = cache.attempt(
+        (db) =>
+          new Map(
+            db
+              .query<KeyRow, []>(KEYS_SQL)
+              .all()
+              .map((row) => [
+                row.key,
+                { stamp: row.stamp, version: row.version },
+              ]),
+          ),
+      );
+      return read.ok ? read.value : null;
+    },
+    store: (key, stamp, rows) => storeRows(cache, key, stamp, version, rows),
+    drop: (keys) => dropKeys(cache, keys),
+    candidates(term) {
+      const read = cache.attempt((db) => readCandidates(db, term));
+      return read.ok ? read.value : null;
+    },
+  };
 }
 
 /**
@@ -133,36 +225,56 @@ export function openMessageIndex(
   version: number,
   textOf: TextOf,
 ): MessageIndex | null {
-  const cache = openCacheDatabase(file, createIndex);
-  if (!cache) return null;
+  const keyed = openKeyedIndex(file, version);
+  if (!keyed) return null;
   return {
-    refresh: (paths) => refreshIndex(cache, paths, version, textOf),
+    refresh: (paths) => refreshIndex(keyed, paths, version, textOf),
     candidates(term) {
-      const read = cache.attempt((db) => readCandidates(db, term));
-      return read.ok ? read.value : null;
+      const found = keyed.candidates(term);
+      return (
+        found &&
+        new Map(
+          [...found].map(([path, indexed]) => [path, indexedFile(indexed)]),
+        )
+      );
     },
+  };
+}
+
+/** A file's stamp as the index stores it. */
+function stampText(stamp: Stamp): string {
+  return `${stamp.size}:${stamp.mtimeNs}`;
+}
+
+/** The file's stamp, as `stampText` wrote it, and its matching offsets. */
+function indexedFile(indexed: IndexedKey): IndexedFile {
+  const [size, mtimeNs = ""] = indexed.stamp.split(":");
+  return {
+    size: Number(size),
+    mtimeNs,
+    version: indexed.version,
+    offsets: indexed.locators,
   };
 }
 
 function readCandidates(
   db: Database,
   term: ParsedSearchTerm,
-): ReadonlyMap<string, IndexedFile> | null {
+): ReadonlyMap<string, IndexedKey> | null {
   if (!indexCanAnswer(term)) return null;
   // One transaction, so the stamps and the rows are of one moment.
-  const { files, rows } = db.transaction(() => ({
-    files: db.query<FileRow, []>(FILES_SQL).all(),
+  const { keys, rows } = db.transaction(() => ({
+    keys: db.query<KeyRow, []>(KEYS_SQL).all(),
     rows: matchingRows(db, term.text),
   }))();
-  const offsetsOf = Map.groupBy(rows, (row) => row.id);
+  const locatorsOf = Map.groupBy(rows, (row) => row.id);
   return new Map(
-    files.map((file) => [
-      file.path,
+    keys.map((row) => [
+      row.key,
       {
-        size: file.size,
-        mtimeNs: file.mtime_ns,
-        version: file.version,
-        offsets: (offsetsOf.get(file.id) ?? []).map((row) => row.offset),
+        stamp: row.stamp,
+        version: row.version,
+        locators: (locatorsOf.get(row.id) ?? []).map((match) => match.locator),
       },
     ]),
   );
@@ -177,14 +289,14 @@ function matchingRows(db: Database, text: string): MatchRow[] {
   if (!/[\\%_]/.test(text)) {
     return db
       .query<MatchRow, [string]>(
-        `SELECT rowid / ${ROWS_PER_FILE} AS id, line_offset AS offset FROM messages
+        `SELECT rowid / ${ROWS_PER_FILE} AS id, locator FROM messages
          WHERE text LIKE ? ORDER BY rowid`,
       )
       .all(`%${text}%`);
   }
   return db
     .query<MatchRow, [string]>(
-      `SELECT rowid / ${ROWS_PER_FILE} AS id, line_offset AS offset FROM messages
+      `SELECT rowid / ${ROWS_PER_FILE} AS id, locator FROM messages
        WHERE text LIKE ? ESCAPE '\\' ORDER BY rowid`,
     )
     .all(`%${text.replace(/[\\%_]/g, "\\$&")}%`);
@@ -192,22 +304,13 @@ function matchingRows(db: Database, text: string): MatchRow[] {
 
 /** Never throws: a statement that fails leaves the files it concerned as they were, to be scanned. */
 async function refreshIndex(
-  cache: CacheHandle,
+  keyed: KeyedIndex,
   paths: readonly string[],
   version: number,
   textOf: TextOf,
 ): Promise<void> {
-  const read = cache.attempt(
-    (db) =>
-      new Map(
-        db
-          .query<FileRow, []>(FILES_SQL)
-          .all()
-          .map((row) => [row.path, row]),
-      ),
-  );
-  if (!read.ok) return;
-  const known = read.value;
+  const known = keyed.stamps();
+  if (!known) return;
   const stale = (
     await from(paths)
       .mapConcurrent(async (path) => ({ path, stamp: await stampOf(path) }), {
@@ -215,7 +318,7 @@ async function refreshIndex(
       })
       .toArray()
   ).flatMap(({ path, stamp }) =>
-    stamp && !isCurrent(known.get(path), stamp, version)
+    stamp && !isCurrent(known.get(path), stampText(stamp), version)
       ? [{ path, stamp }]
       : [],
   );
@@ -225,87 +328,88 @@ async function refreshIndex(
     console.error("Indexing session history…");
   }
   await from(stale)
-    .mapConcurrent(
-      ({ path, stamp }) => indexFile(cache, path, stamp, version, textOf),
-      { limit: FILE_READ_CONCURRENCY },
-    )
+    .mapConcurrent(({ path, stamp }) => indexFile(keyed, path, stamp, textOf), {
+      limit: FILE_READ_CONCURRENCY,
+    })
     .toArray();
 
   const given = new Set(paths);
-  const gone = [...known.values()].filter((row) => !given.has(row.path));
-  cache.attempt((db) =>
-    db
-      .transaction(() => {
-        for (const row of gone) removeFile(db, row.id);
-      })
-      .immediate(),
-  );
-}
-
-function isCurrent(
-  row: FileRow | undefined,
-  stamp: Stamp,
-  version: number,
-): boolean {
-  return (
-    row !== undefined &&
-    row.version === version &&
-    row.size === stamp.size &&
-    row.mtime_ns === stamp.mtimeNs
-  );
+  keyed.drop([...known.keys()].filter((path) => !given.has(path)));
 }
 
 /** Replaces the file's rows with those of its bytes, read after `stamp` was taken. */
 async function indexFile(
-  cache: CacheHandle,
+  keyed: KeyedIndex,
   path: string,
   stamp: Stamp,
-  version: number,
   textOf: TextOf,
 ): Promise<void> {
   const bytes = await readFileBytes(path);
   if (!bytes) return;
   const rows = await messageRows(bytes, textOf);
-  const stored =
-    rows &&
-    cache.attempt((db) =>
-      db
-        .transaction(() => {
-          const row = db
-            .query<{ id: number }, [string, number, string, number]>(
-              `INSERT INTO message_files (path, size, mtime_ns, version) VALUES (?, ?, ?, ?)
-               ON CONFLICT (path) DO UPDATE SET
-                 size = excluded.size, mtime_ns = excluded.mtime_ns, version = excluded.version
-               RETURNING id`,
-            )
-            .get(path, stamp.size, stamp.mtimeNs, version);
-          if (!row) throw new Error("file row not returned");
-          removeRows(db, row.id);
-          const insert = db.query<
-            unknown,
-            [id: number, place: number, text: string, offset: number]
-          >(
-            `INSERT INTO messages (rowid, text, line_offset) VALUES (?1 * ${ROWS_PER_FILE} + ?2, ?3, ?4)`,
-          );
-          rows.forEach((message, place) => {
-            insert.run(row.id, place, message.text, message.offset);
-          });
-        })
-        .immediate(),
-    );
-  // A file whose rows cannot be built or stored stays unindexed.
-  if (!stored?.ok) unindex(cache, path);
+  // A file whose rows cannot be built stays unindexed.
+  if (rows) keyed.store(path, stampText(stamp), rows);
+  else keyed.drop([path]);
 }
 
-function unindex(cache: CacheHandle, path: string): void {
+function storeRows(
+  cache: CacheHandle,
+  key: string,
+  stamp: string,
+  version: number,
+  rows: readonly IndexRow[],
+): void {
+  // More rows than a key's rowid range holds cannot be stored.
+  const stored: Attempt<void> =
+    rows.length > ROWS_PER_FILE
+      ? { ok: false }
+      : cache.attempt((db) =>
+          db
+            .transaction(() => {
+              const row = db
+                .query<{ id: number }, [string, string, number]>(
+                  `INSERT INTO message_files (key, stamp, version) VALUES (?, ?, ?)
+                   ON CONFLICT (key) DO UPDATE SET
+                     stamp = excluded.stamp, version = excluded.version
+                   RETURNING id`,
+                )
+                .get(key, stamp, version);
+              if (!row) throw new Error("key row not returned");
+              removeRows(db, row.id);
+              const insert = db.query<
+                unknown,
+                [id: number, place: number, text: string, locator: number]
+              >(
+                `INSERT INTO messages (rowid, text, locator) VALUES (?1 * ${ROWS_PER_FILE} + ?2, ?3, ?4)`,
+              );
+              rows.forEach((message, place) => {
+                insert.run(
+                  row.id,
+                  place,
+                  // NUL is where `LIKE` stops reading; U+FFFD is in no ASCII term.
+                  message.text.replaceAll("\0", "\uFFFD"),
+                  message.locator,
+                );
+              });
+            })
+            .immediate(),
+        );
+  if (!stored.ok) dropKeys(cache, [key]);
+}
+
+function dropKeys(cache: CacheHandle, keys: readonly string[]): void {
+  if (keys.length === 0) return;
   cache.attempt((db) =>
     db
       .transaction(() => {
-        const row = db
-          .query<FileRow, []>(FILES_SQL)
-          .all()
-          .find((file) => file.path === path);
-        if (row) removeFile(db, row.id);
+        for (const key of keys) {
+          const row = db
+            .query<{ id: number }, [string]>(
+              "SELECT id FROM message_files WHERE key = ?",
+            )
+            .get(key);
+          if (row) removeFile(db, row.id);
+        }
       })
       .immediate(),
   );
@@ -322,28 +426,20 @@ function removeFile(db: Database, id: number): void {
   db.query("DELETE FROM message_files WHERE id = ?").run(id);
 }
 
-interface MessageRow {
-  text: string;
-  offset: number;
-}
-
 /**
  * The rows of a file's lines, split as `bufferLines` splits them, each with
- * its line's byte offset; null when `textOf` fails on a line or the file has
- * more rows than a file's rowid range holds.
+ * its line's byte offset; null when `textOf` fails on a line.
  */
 async function messageRows(
   bytes: Buffer,
   textOf: TextOf,
-): Promise<MessageRow[] | null> {
-  const rows: MessageRow[] = [];
+): Promise<IndexRow[] | null> {
+  const rows: IndexRow[] = [];
   let offset = 0;
   try {
     for await (const line of bufferLines(bytes)) {
       const text = textOf(line);
-      if (text !== null) {
-        rows.push({ text: text.replaceAll("\0", "\uFFFD"), offset });
-      }
+      if (text !== null) rows.push({ text, locator: offset });
       // Lines are the stretches between `\n`, and the line's decoded length may differ from its bytes.
       const newline = bytes.indexOf(0x0a, offset);
       offset = newline === -1 ? bytes.length : newline + 1;
@@ -351,5 +447,5 @@ async function messageRows(
   } catch {
     return null;
   }
-  return rows.length > ROWS_PER_FILE ? null : rows;
+  return rows;
 }

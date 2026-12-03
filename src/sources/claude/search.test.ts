@@ -300,20 +300,13 @@ test(
 
     const db = new Database(cacheFile);
     const olderFiles = db
-      .query<
-        {
-          id: number;
-          path: string;
-          size: number;
-          mtime_ns: string;
-          version: number;
-        },
-        []
-      >("SELECT id, path, size, mtime_ns, version FROM message_files")
+      .query<{ id: number; key: string; stamp: string; version: number }, []>(
+        "SELECT id, key, stamp, version FROM message_files",
+      )
       .all();
     const olderRows = db
-      .query<{ rowid: number; text: string; line_offset: number }, []>(
-        "SELECT rowid, text, line_offset FROM messages",
+      .query<{ rowid: number; text: string; locator: number }, []>(
+        "SELECT rowid, text, locator FROM messages",
       )
       .all();
 
@@ -324,13 +317,13 @@ test(
     db.run("DELETE FROM message_files");
     for (const file of olderFiles) {
       db.query(
-        "INSERT INTO message_files (id, path, size, mtime_ns, version) VALUES (?, ?, ?, ?, ?)",
-      ).run(file.id, file.path, file.size, file.mtime_ns, file.version);
+        "INSERT INTO message_files (id, key, stamp, version) VALUES (?, ?, ?, ?)",
+      ).run(file.id, file.key, file.stamp, file.version);
     }
     for (const row of olderRows) {
       db.query(
-        "INSERT INTO messages (rowid, text, line_offset) VALUES (?, ?, ?)",
-      ).run(row.rowid, row.text, row.line_offset);
+        "INSERT INTO messages (rowid, text, locator) VALUES (?, ?, ?)",
+      ).run(row.rowid, row.text, row.locator);
     }
     db.close();
 
