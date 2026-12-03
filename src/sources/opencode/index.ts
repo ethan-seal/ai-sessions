@@ -5,11 +5,17 @@ import type { ParsedSearchTerm, SearchResult } from "../../domain/search";
 import { isJsonVerbatim, matchesTerm } from "../../domain/search";
 import type { SessionSummary } from "../../domain/session";
 import type { Transcript } from "../../domain/transcript";
+import type { KeyedIndex } from "../../shared/cache/message-index";
 import { singleLine } from "../../shared/messages";
-import { HOME, tildify } from "../../shared/paths";
+import { HOME, sourceCacheFile, tildify } from "../../shared/paths";
 import { readForeignDatabase } from "../../shared/sqlite";
 import type { SessionSource } from "../session-source";
 import { type OpencodeLayout, opencodeLayout } from "./layout";
+import {
+  candidateSessions,
+  openSessionIndex,
+  sessionsToSearch,
+} from "./session-index";
 
 const OPENCODE_DB = join(HOME, ".local", "share", "opencode", "opencode.db");
 
@@ -39,17 +45,28 @@ function firstMessageSql(layout: OpencodeLayout): string {
 )`;
 }
 
-export const opencodeSource: SessionSource = createOpencodeSource(OPENCODE_DB);
+export const opencodeSource: SessionSource = createOpencodeSource(
+  OPENCODE_DB,
+  sourceCacheFile("opencode"),
+);
 
-/** An OpenCode source over the database at `file`. */
-export function createOpencodeSource(file: string): SessionSource {
+/** An OpenCode source over the database at `file`, searched through an index in `cacheFile`, opened when first needed. */
+export function createOpencodeSource(
+  file: string,
+  cacheFile: string,
+): SessionSource {
+  let index: KeyedIndex | null | undefined;
+  const sessionIndex = (): KeyedIndex | null => {
+    if (index === undefined) index = openSessionIndex(cacheFile);
+    return index;
+  };
   return {
     source: "opencode",
     async discoverSessions() {
       return discoverOpencodeSessions(file);
     },
     async search(term) {
-      return searchOpencodeSessions(file, term);
+      return searchOpencodeSessions(file, term, sessionIndex());
     },
     async loadTranscript(session) {
       return loadOpencodeTranscript(file, session);
@@ -84,10 +101,19 @@ function discoverOpencodeSessions(file: string): SessionSummary[] {
 function searchOpencodeSessions(
   file: string,
   term: ParsedSearchTerm,
+  index: KeyedIndex | null,
 ): SearchResult[] {
-  const rows = readOpencodeRows(file, (db, layout) =>
-    db
-      .query<OpencodeSearchRow, { $pattern: string; $rawPattern: string }>(`
+  const candidates = index && candidateSessions(file, index, term);
+  const rows = readOpencodeRows(file, (db, layout) => {
+    // Through the index, only the sessions it cannot rule out are searched.
+    const ids = candidates
+      ? JSON.stringify(sessionsToSearch(db, layout, candidates))
+      : null;
+    return db
+      .query<
+        OpencodeSearchRow,
+        { $pattern: string; $rawPattern: string; $ids?: string }
+      >(`
       SELECT
         s.id,
         s.directory,
@@ -109,6 +135,7 @@ function searchOpencodeSessions(
         FROM ${layout.sessionsTable} s
         JOIN (${layout.textRows("$rawPattern")}) t ON t.session_id = s.id
         WHERE s.time_archived IS NULL
+          ${ids ? "AND s.id IN (SELECT value FROM json_each($ids))" : ""}
           AND t.text LIKE $pattern
         GROUP BY s.id
       ) s
@@ -118,8 +145,9 @@ function searchOpencodeSessions(
         $pattern: `%${term.text}%`,
         // Stored JSON that lacks a term JSON writes as it is cannot hold a match.
         $rawPattern: isJsonVerbatim(term.text) ? `%${term.text}%` : "%",
-      }),
-  );
+        ...(ids ? { $ids: ids } : {}),
+      });
+  });
 
   return rows.flatMap((row) => {
     if ((term.wordStart || term.wordEnd) && !matchesTerm(row.match_text, term))

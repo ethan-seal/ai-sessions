@@ -11,6 +11,12 @@ export interface OpencodeLayout {
   /** The table of sessions, with `id`, `directory`, `title`, `time_created`, `time_updated` and `time_archived`. */
   readonly sessionsTable: string;
   /**
+   * Whether each session's `time_updated` changes whenever its text does, and
+   * only after the text is saved: a session whose `time_updated` has not
+   * changed has the text it had.
+   */
+  readonly indexable: boolean;
+  /**
    * SQL for every text of a message, one row each: `session_id`, the message's
    * `role`, `message_order` and `part_order` (which order the texts of a
    * session read in) and the `text`. Rows whose stored JSON is not `LIKE`
@@ -67,6 +73,7 @@ type Item =
 
 const V1_LAYOUT: OpencodeLayout = {
   sessionsTable: "session",
+  indexable: false,
   textRows: (rawPattern) => `
     SELECT
       m.session_id AS session_id,
@@ -115,6 +122,7 @@ const V1_LAYOUT: OpencodeLayout = {
 
 const V2_LAYOUT: OpencodeLayout = {
   sessionsTable: "session_v2",
+  indexable: true,
   // A message's text is in `$.text` (user), in the items of `$.content[]`
   // (copied from v1) or in `session_part` rows (written by OpenCode 2). The
   // `LIKE` on the stored JSON comes before `json_each` parses it.

@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseTerm } from "../../domain/search";
+import type { SessionSource } from "../session-source";
 import { createOpencodeSource } from "./index";
 
 /** OpenCode databases built as OpenCode leaves them, read through the source. */
@@ -13,8 +14,8 @@ afterAll(() => rmSync(scratchDir, { recursive: true, force: true }));
 
 let databaseCount = 0;
 
-/** A new database file holding OpenCode 1's tables, which `build` fills and may add OpenCode 2's tables to. */
-function openCodeDatabase(build: (db: Database) => void) {
+/** The file of a new database holding OpenCode 1's tables, which `build` fills and may add OpenCode 2's tables to. */
+function openCodeFile(build: (db: Database) => void): string {
   const file = join(scratchDir, `opencode-${databaseCount++}.db`);
   const db = new Database(file, { create: true });
   db.run(`CREATE TABLE session (
@@ -29,7 +30,13 @@ function openCodeDatabase(build: (db: Database) => void) {
     time_created INTEGER NOT NULL, data TEXT NOT NULL)`);
   build(db);
   db.close();
-  return createOpencodeSource(file);
+  return file;
+}
+
+/** A source over the database `build` fills, searched through an index in a cache file of its own. */
+function openCodeDatabase(build: (db: Database) => void) {
+  const file = openCodeFile(build);
+  return createOpencodeSource(file, `${file}-cache.sqlite`);
 }
 
 function v1Session(
@@ -401,4 +408,101 @@ test("a database whose migration has not completed is read from OpenCode 1's tab
   ).toEqual(["ses_new: stale kiwi", "ses_v1_only: stale durian"]);
   expect(await source.search(parseTerm("mango"))).toEqual([]);
   expect((await source.search(parseTerm("durian"))).length).toBe(1);
+});
+
+/** What a search finds, by session. */
+async function foundBy(source: SessionSource, term: string) {
+  return (await source.search(parseTerm(term)))
+    .map(({ session, matchRole, matchedText }) => ({
+      id: session.id,
+      matchRole,
+      matchedText,
+    }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** The session ids the index at `cacheFile` holds. */
+function indexedKeys(cacheFile: string): string[] {
+  const db = new Database(cacheFile, { readonly: true });
+  try {
+    return db
+      .query<{ key: string }, []>("SELECT key FROM message_files ORDER BY key")
+      .all()
+      .map(({ key }) => key);
+  } finally {
+    db.close();
+  }
+}
+
+test("search through the index finds the sessions the scan finds as sessions are added, changed, archived and deleted", async () => {
+  const file = openCodeFile((db) => {
+    addV2Tables(db, "completed");
+    v2Session(db, "ses_a");
+    v2Message(db, "ses_a", 1, "user", { text: "alpha walnut" });
+    v2Session(db, "ses_b");
+    v2Message(db, "ses_b", 1, "user", { text: "beta pecan" });
+    v2Session(db, "ses_c");
+    v2Message(db, "ses_c", 1, "user", { text: "gamma" });
+    v2Message(db, "ses_c", 2, "assistant", { content: [text("reply walnut")] });
+  });
+  const cacheFile = `${file}-cache.sqlite`;
+  const indexed = createOpencodeSource(file, cacheFile);
+  // A cache that cannot be opened leaves the source scanning.
+  const scanned = createOpencodeSource(file, join(file, "cache.sqlite"));
+  const terms = ["walnut", "pecan", "hazel", "reply", "ALPHA", "w_lnut"];
+  const ids = async (term: string) =>
+    (await foundBy(indexed, term)).map(({ id }) => id);
+  const expectSameAsScan = async () => {
+    for (const term of terms) {
+      expect(await foundBy(indexed, term)).toEqual(
+        await foundBy(scanned, term),
+      );
+    }
+  };
+  const change = (edit: (db: Database) => void) => {
+    const db = new Database(file);
+    edit(db);
+    db.close();
+  };
+
+  await expectSameAsScan();
+  expect(await ids("walnut")).toEqual(["ses_a", "ses_c"]);
+  expect(indexedKeys(cacheFile)).toEqual(["ses_a", "ses_b", "ses_c"]);
+
+  change((db) => {
+    v2Session(db, "ses_d");
+    v2Message(db, "ses_d", 1, "user", { text: "delta hazel walnut" });
+  });
+  await expectSameAsScan();
+  expect(await ids("walnut")).toEqual(["ses_a", "ses_c", "ses_d"]);
+  expect(await ids("hazel")).toEqual(["ses_d"]);
+
+  change((db) => {
+    db.run("UPDATE session_message SET data = ? WHERE id = 'ses_b-msg-1'", [
+      JSON.stringify({ text: "beta walnut" }),
+    ]);
+    db.run("UPDATE session_v2 SET time_updated = 7000 WHERE id = 'ses_b'");
+  });
+  await expectSameAsScan();
+  expect(await ids("pecan")).toEqual([]);
+  expect(await ids("walnut")).toEqual(["ses_a", "ses_b", "ses_c", "ses_d"]);
+
+  // Archiving does not have to touch `time_updated`.
+  change((db) =>
+    db.run("UPDATE session_v2 SET time_archived = 8000 WHERE id = 'ses_a'"),
+  );
+  await expectSameAsScan();
+  expect(await ids("walnut")).toEqual(["ses_b", "ses_c", "ses_d"]);
+  change((db) =>
+    db.run("UPDATE session_v2 SET time_archived = NULL WHERE id = 'ses_a'"),
+  );
+  expect(await ids("alpha")).toEqual(["ses_a"]);
+
+  change((db) => {
+    db.run("DELETE FROM session_v2 WHERE id = 'ses_c'");
+    db.run("DELETE FROM session_message WHERE session_id = 'ses_c'");
+  });
+  await expectSameAsScan();
+  expect(await ids("walnut")).toEqual(["ses_a", "ses_b", "ses_d"]);
+  expect(indexedKeys(cacheFile)).toEqual(["ses_a", "ses_b", "ses_d"]);
 });
