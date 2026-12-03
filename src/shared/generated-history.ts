@@ -342,32 +342,35 @@ export function deleteFile(world: HistoryWorld<HistoryFile>): string | null {
 }
 
 /** How a source reads, replaces and renders the first prompt of a file's records. */
-export interface Prompts<R extends HistoryRecord> {
+export interface Prompts<R extends HistoryRecord, P extends R> {
+  /** Whether a record is one that holds a prompt. */
+  isPrompt(record: R): record is P;
   /** The text a record offers as a prompt, or null if it offers none. */
   textOf(record: R): string | null;
   /** The record with its prompt text replaced. */
-  withText(record: R, text: string): R;
+  withText(record: P, text: string): P;
   render(records: readonly R[]): string;
 }
 
 /** Replaces the first prompt with other text of the same encoded length, so the file keeps its size. */
 export function rewriteSameSize<
   R extends HistoryRecord,
+  P extends R,
   F extends HistoryFile<R>,
->(world: HistoryWorld<F>, prompts: Prompts<R>): string | null {
+>(world: HistoryWorld<F>, prompts: Prompts<R, P>): string | null {
   const { rng } = world;
-  const { textOf, withText, render } = prompts;
+  const { isPrompt, textOf, withText, render } = prompts;
+  const hasPrompt = (record: R): boolean =>
+    isPrompt(record) && textOf(record) !== null;
   const candidates = world.files.flatMap((file, index) =>
-    file.records.some((record) => textOf(record) !== null) ? [index] : [],
+    file.records.some(hasPrompt) ? [index] : [],
   );
   if (candidates.length === 0) return null;
   const index = rng.pick(candidates);
   const file = fileAt(world, index);
-  const promptIndex = file.records.findIndex(
-    (record) => textOf(record) !== null,
-  );
+  const promptIndex = file.records.findIndex(hasPrompt);
   const prompt = file.records[promptIndex];
-  if (!prompt) return null;
+  if (!prompt || !isPrompt(prompt)) return null;
 
   const size = renderedSize(file.records, render);
   const withLetters = (length: number): readonly R[] =>

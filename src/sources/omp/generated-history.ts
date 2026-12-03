@@ -650,7 +650,8 @@ function isUserSpec(record: RecordSpec): record is UserSpec {
   return record.type === "message" && record.role === "user";
 }
 
-const PROMPTS: Prompts<RecordSpec> = {
+const PROMPTS: Prompts<RecordSpec, UserSpec> = {
+  isPrompt: isUserSpec,
   textOf: promptOf,
   withText: withPromptText,
   render: renderRecords,
@@ -671,8 +672,7 @@ function promptOf(record: RecordSpec): string | null {
 }
 
 /** The record with its first non-blank text replaced; a word that was in that text is gone. */
-function withPromptText(record: RecordSpec, text: string): RecordSpec {
-  if (!isUserSpec(record)) throw new Error("only a user message has a prompt");
+function withPromptText(record: UserSpec, text: string): UserSpec {
   const next = { ...record, content: replacePromptText(record.content, text) };
   const line = renderRecord(next);
   return {

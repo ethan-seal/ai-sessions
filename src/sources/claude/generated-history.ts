@@ -413,7 +413,8 @@ function renderRecords(records: readonly RecordSpec[]): string {
   return records.map((record) => `${renderRecord(record)}\n`).join("");
 }
 
-const PROMPTS: Prompts<RecordSpec> = {
+const PROMPTS: Prompts<RecordSpec, RecordSpec> = {
+  isPrompt: (_record): _record is RecordSpec => true,
   textOf: promptOf,
   withText: withPromptText,
   render: renderRecords,

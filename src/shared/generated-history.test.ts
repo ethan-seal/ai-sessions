@@ -29,6 +29,7 @@ const render = (records: readonly LineRecord[]): string =>
   records.map(({ text }) => `${text}\n`).join("");
 
 const PROMPTS = {
+  isPrompt: (_record: LineRecord): _record is LineRecord => true,
   textOf: (record: LineRecord): string | null => record.text || null,
   withText: (record: LineRecord, text: string): LineRecord => ({
     ...record,

@@ -692,7 +692,8 @@ function contentText(content: Content): string {
     : content.filter((text) => text !== null && text !== "").join("\n");
 }
 
-const PROMPTS: Prompts<RecordSpec> = {
+const PROMPTS: Prompts<RecordSpec, PromptSpec> = {
+  isPrompt: isPromptSpec,
   textOf: promptOf,
   withText: withPromptText,
   render: renderRecords,
@@ -707,9 +708,7 @@ function promptOf(record: RecordSpec): string | null {
 }
 
 /** The record with its first non-blank text replaced; a word that was in that text is gone. */
-function withPromptText(record: RecordSpec, text: string): RecordSpec {
-  if (!isPromptSpec(record))
-    throw new Error("only a user message has a prompt");
+function withPromptText(record: PromptSpec, text: string): PromptSpec {
   const next: PromptSpec =
     record.kind === "eventUser"
       ? { ...record, message: text }
