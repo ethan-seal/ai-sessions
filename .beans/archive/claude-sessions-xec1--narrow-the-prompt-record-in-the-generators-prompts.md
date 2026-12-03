@@ -1,13 +1,13 @@
 ---
 # claude-sessions-xec1
 title: Narrow the prompt record in the generators' Prompts hook
-status: todo
+status: completed
 type: task
 priority: normal
 tags:
     - refactor
 created_at: 2026-12-02T23:04:12Z
-updated_at: 2026-12-03T18:31:26Z
+updated_at: 2026-12-03T18:58:34Z
 ---
 
 ## Review
