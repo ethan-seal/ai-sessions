@@ -3,22 +3,22 @@ import { expect, test } from "bun:test";
 import {
   appendFileSync,
   mkdirSync,
-  mkdtempSync,
-  readdirSync,
   readFileSync,
-  rmSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseTerm } from "../../domain/search";
 import {
   type MessageIndex,
   openMessageIndex,
 } from "../../shared/cache/message-index";
+import {
+  searchParity,
+  withoutRefresh,
+  withScratch,
+} from "../../shared/cache/search-test-kit";
 import type { SummaryStore } from "../../shared/cache/summary-store";
-import { historySeeds } from "../../shared/generated-history";
 import { claudeHistory } from "./generated-history";
 import {
   createClaudeSource,
@@ -45,31 +45,12 @@ function openIndex(cacheFile: string): MessageIndex {
   return index;
 }
 
-/** An index that serves what it holds, as one does when a file changes after the refresh that built its rows. */
-function withoutRefresh(index: MessageIndex): MessageIndex {
-  return {
-    refresh: async () => {},
-    candidates: (term) => index.candidates(term),
-  };
-}
-
 function viaIndex(projectsDir: string, term: string, index: MessageIndex) {
   return searchClaudeSessions(projectsDir, parseTerm(term), scanStore, index);
 }
 
 function viaScan(projectsDir: string, term: string) {
   return searchClaudeSessions(projectsDir, parseTerm(term), scanStore, null);
-}
-
-function withScratch(body: (scratch: string) => Promise<void>) {
-  return async () => {
-    const scratch = mkdtempSync(join(tmpdir(), "claude-search-"));
-    try {
-      await body(scratch);
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
-    }
-  };
 }
 
 /** A projects directory of one folder, with a session file per entry of `files`. */
@@ -98,111 +79,28 @@ function userRecord(sessionId: string, content: unknown): string {
 const ids = (results: { session: { id: string } }[]) =>
   results.map((result) => result.session.id);
 
-/** Terms that hit generated records in the ways that need care: escapes, quotes, the text after a NUL, and none. */
-const FIXED_TERMS = [
-  "%",
-  "_",
-  '"',
-  "'",
-  'say "quoted"',
-  "back\\slash",
-  "a_b",
-  "100%",
-  "src/shared",
-  "../relative",
-  "\\bfirst",
-  "line\\b",
-  "\\bdelta\\b",
-  "byte",
-  "nul",
-  "bash",
-  "null",
-  "{}",
-  "e",
-  "zzzzqq",
-];
+const SCRATCH_PREFIX = "claude-search-";
 
-/** A seeded source of numbers in [0, 1). */
-function randoms(seed: number): () => number {
-  let state = Math.imul(seed + 1, 2654435761) >>> 0;
-  return () => {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    return state / 2 ** 32;
-  };
-}
-
-/** Substrings, in mixed case and sometimes between `\b`, of the text the generated files hold. */
-function substringTerms(
-  projectsDir: string,
-  random: () => number,
-  count: number,
-): string[] {
-  const texts = readdirSync(projectsDir, { recursive: true, encoding: "utf8" })
-    .filter((name) => name.endsWith(".jsonl"))
-    .flatMap((name) =>
-      readFileSync(join(projectsDir, name), "utf8")
-        .split("\n")
-        .flatMap((line) => searchedText(line)?.split("\n") ?? []),
-    )
-    .filter((text) => text.length > 0);
-  if (texts.length === 0) return [];
-  return Array.from({ length: count }, () => {
-    const text = texts[Math.floor(random() * texts.length)] ?? "";
-    const length = 1 + Math.floor(random() * 12);
-    const start = Math.floor(random() * Math.max(1, text.length - length + 1));
-    const mixed = [...text.slice(start, start + length)]
-      .map((char, i) => (i % 2 === 0 ? char.toUpperCase() : char))
-      .join("");
-    const boundaries = Math.floor(random() * 4);
-    return `${boundaries & 1 ? "\\b" : ""}${mixed}${boundaries & 2 ? "\\b" : ""}`;
-  });
-}
-
-// Each history is searched with dozens of terms at every step, so fewer histories are run than elsewhere,
-// and each is given a timeout that a loaded machine still meets (about 2 s alone).
-const SEEDED_SEARCH_TIMEOUT_MS = 60_000;
-for (const seed of historySeeds().slice(0, 6)) {
-  test(
-    `index search equals scan search after every step (SEED=${seed})`,
-    withScratch(async (scratch) => {
-      const history = claudeHistory(seed);
-      try {
-        const index = openIndex(join(scratch, "sessions.sqlite"));
-        const random = randoms(seed);
-        let found = 0;
-        for (const step of history.steps) {
-          const state = step();
-          const terms = [
-            ...FIXED_TERMS,
-            ...state.words.map((planted) => planted.word.toUpperCase()),
-            ...substringTerms(history.projectsDir, random, 8),
-          ];
-          for (const term of terms) {
-            const expected = await viaScan(history.projectsDir, term);
-            found += expected.length;
-            expect({
-              step: state.description,
-              term,
-              results: await viaIndex(history.projectsDir, term, index),
-            }).toEqual({
-              step: state.description,
-              term,
-              results: expected,
-            });
-          }
-        }
-        expect(found).toBeGreaterThan(0);
-      } finally {
-        history.dispose();
-      }
-    }),
-    SEEDED_SEARCH_TIMEOUT_MS,
-  );
-}
+searchParity({
+  scratchPrefix: SCRATCH_PREFIX,
+  history: (seed) => {
+    const history = claudeHistory(seed);
+    return {
+      dir: history.projectsDir,
+      steps: history.steps,
+      dispose: () => history.dispose(),
+    };
+  },
+  openIndex: (scratch) => openIndex(join(scratch, "sessions.sqlite")),
+  viaIndex,
+  viaScan,
+  textOf: searchedText,
+  extraFixedTerms: ["\\bfirst", "line\\b", "bash", "null"],
+});
 
 test(
   "a file whose stamp is current is answered from its rows",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { projectsDir, pathOf } = writeProject(scratch, {
       s1: userRecord("s1", "zebra"),
     });
@@ -224,7 +122,7 @@ test(
 
 test(
   "a file appended after the refresh gives the scan's result",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { projectsDir, pathOf } = writeProject(scratch, {
       s1: userRecord("s1", "zebra"),
       s2: userRecord("s2", "other"),
@@ -242,7 +140,7 @@ test(
 
 test(
   "a file appended while the search's own refresh reads it gives the scan's result",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { projectsDir, pathOf } = writeProject(scratch, {
       s1: userRecord("s1", "zebra"),
       s2: userRecord("s2", "other"),
@@ -271,7 +169,7 @@ test(
 
 test(
   "a file rewritten after the refresh gives the scan's result",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { projectsDir, pathOf } = writeProject(scratch, {
       s1: userRecord("s1", "zebra"),
     });
@@ -289,7 +187,7 @@ test(
 
 test(
   "rows written by a slower refresh, from an older read of the file, give the scan's result",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { projectsDir, pathOf } = writeProject(scratch, {
       s1: userRecord("s1", "zebra"),
     });
@@ -335,7 +233,7 @@ test(
 
 test(
   "rows built under another version give the scan's result",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { projectsDir } = writeProject(scratch, {
       s1: userRecord("s1", "zebra"),
     });
@@ -355,7 +253,7 @@ test(
 
 test(
   "a term with a non-ASCII character is scanned, whatever the rows say",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { projectsDir } = writeProject(scratch, {
       s1: userRecord("s1", "na\u00efve caf\u00e9"),
       s2: userRecord("s2", "plain"),
@@ -378,7 +276,7 @@ test(
 
 test(
   "a cache that cannot be a database gives the scan's result",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { projectsDir } = writeProject(scratch, {
       s1: userRecord("s1", "zebra"),
       s2: userRecord("s2", [{ type: "text", text: "Zebra crossing" }]),
@@ -399,7 +297,7 @@ test(
 
 test(
   "searching through the source keeps results in file order and finds every match",
-  withScratch(async (scratch) => {
+  withScratch(SCRATCH_PREFIX, async (scratch) => {
     const { projectsDir } = writeProject(scratch, {
       s1: userRecord("s1", "zebra"),
       s2: userRecord("s2", "nothing"),
