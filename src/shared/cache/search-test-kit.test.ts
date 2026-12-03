@@ -22,7 +22,7 @@ function stubOptions(
     openIndex: () => ({ refresh: async () => {}, candidates: () => null }),
     viaIndex: async (_dir, term) => viaIndex(term),
     viaScan: async (_dir, term) => viaScan(term),
-    textOf: () => null,
+    piecesOf: () => [],
     extraFixedTerms: [],
   };
 }

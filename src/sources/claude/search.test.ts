@@ -94,7 +94,7 @@ searchParity({
   openIndex: (scratch) => openIndex(join(scratch, "sessions.sqlite")),
   viaIndex,
   viaScan,
-  textOf: searchedText,
+  piecesOf: (line) => searchedText(line)?.split("\n") ?? [],
   extraFixedTerms: ["\\bfirst", "line\\b", "bash", "null"],
 });
 

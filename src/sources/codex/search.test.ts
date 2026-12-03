@@ -120,7 +120,10 @@ searchParity({
   openIndex: (scratch) => openIndex(join(scratch, "codex.sqlite")),
   viaIndex,
   viaScan,
-  textOf: codexSearchedText,
+  piecesOf: (line) => {
+    const text = codexSearchedText(line);
+    return text ? [text] : [];
+  },
   extraFixedTerms: [
     "\\balpha",
     "file\\b",

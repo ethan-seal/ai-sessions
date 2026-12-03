@@ -108,7 +108,7 @@ searchParity({
   openIndex: (scratch) => openIndex(join(scratch, "omp.sqlite")),
   viaIndex,
   viaScan,
-  textOf: ompSearchedText,
+  piecesOf: (line) => ompSearchedText(line)?.split("\n") ?? [],
   extraFixedTerms: [
     "\\balpha",
     "file\\b",

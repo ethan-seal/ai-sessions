@@ -50,21 +50,19 @@ export const COMMON_FIXED_TERMS: readonly string[] = [
 
 /**
  * Substrings, in mixed case and sometimes between `\b`, of the text the files
- * under `dir` hold, as `textOf` reads it from a line; a line's text is split on
- * newlines so that a term never spans two of them.
+ * under `dir` hold, as `piecesOf` reads it from a line; a term never spans two
+ * pieces.
  */
 export function substringTerms(
   dir: string,
   rng: Rng,
   count: number,
-  textOf: (line: string) => string | null | undefined,
+  piecesOf: (line: string) => readonly string[],
 ): string[] {
   const texts = readdirSync(dir, { recursive: true, encoding: "utf8" })
     .filter((name) => name.endsWith(".jsonl"))
     .flatMap((name) =>
-      readFileSync(join(dir, name), "utf8")
-        .split("\n")
-        .flatMap((line) => textOf(line)?.split("\n") ?? []),
+      readFileSync(join(dir, name), "utf8").split("\n").flatMap(piecesOf),
     )
     .filter((text) => text.length > 0);
   if (texts.length === 0) return [];
@@ -100,8 +98,8 @@ export interface ParityOptions {
     index: MessageIndex,
   ) => Promise<readonly unknown[]>;
   readonly viaScan: (dir: string, term: string) => Promise<readonly unknown[]>;
-  /** The text of a file's line that search tests, as the index is built from it. */
-  readonly textOf: (line: string) => string | null | undefined;
+  /** The pieces of a file's line's text that search tests, as the index is built from it: none, or the one text, or its lines. */
+  readonly piecesOf: (line: string) => readonly string[];
   /** The terms of this source's records beyond `COMMON_FIXED_TERMS`. */
   readonly extraFixedTerms: readonly string[];
 }
@@ -128,7 +126,7 @@ export async function checkParity(
           ...COMMON_FIXED_TERMS,
           ...options.extraFixedTerms,
           ...state.words.map((planted) => planted.word.toUpperCase()),
-          ...substringTerms(history.dir, rng, 8, options.textOf),
+          ...substringTerms(history.dir, rng, 8, options.piecesOf),
         ];
         for (const term of terms) {
           const expected = await options.viaScan(history.dir, term);
