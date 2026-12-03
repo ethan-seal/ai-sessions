@@ -428,8 +428,8 @@ async function indexFile(
  * of its bytes from that row's line, read after `stamp` was taken. Gives false,
  * having written nothing, when the file cannot be taken as grown (it has no
  * row, rows of another version, is no larger than the size its rows were
- * built from, or its last row's line reads differently or elsewhere) or cannot
- * be read: the caller indexes it whole.
+ * built from, or its last row's line reads differently or elsewhere) or its
+ * rows cannot be built: the caller indexes it whole.
  */
 async function extendFile(
   keyed: KeyedIndex,
@@ -445,36 +445,37 @@ async function extendFile(
   if (tail.locator + bytes.length <= parseStampText(tail.stamp).size) {
     return false;
   }
-  // The last row's line is read first: unless it reads as the row says, the lines after it are not read.
-  const newline = bytes.indexOf(0x0a);
-  const lineEnd = newline === -1 ? bytes.length : newline;
-  const head = await messageRows(
-    bytes.subarray(0, lineEnd),
-    textOf,
-    tail.locator,
-  );
-  const [last] = head ?? [];
-  if (
-    head &&
-    (last?.locator !== tail.locator || storedText(last.text) !== tail.text)
-  ) {
-    return false;
-  }
-  const rest =
-    head && lineEnd < bytes.length
-      ? await messageRows(
-          bytes.subarray(lineEnd + 1),
-          textOf,
-          tail.locator + lineEnd + 1,
-        )
-      : [];
-  // A file whose rows cannot be built stays unindexed.
-  if (!head || !rest) {
-    keyed.drop([path]);
-    return true;
-  }
-  keyed.extend(path, tail, stampText(stamp), [...head, ...rest]);
+  const rows = await rowsFromTail(bytes, textOf, tail);
+  if (!rows) return false;
+  keyed.extend(path, tail, stampText(stamp), rows);
   return true;
+}
+
+/**
+ * The rows of `bytes`, the file's bytes from `tail`'s line on, decoded as one
+ * stream as a fresh index decodes them; null when the first row is not the
+ * tail's or `textOf` fails. Unless the first row is the tail's, the lines
+ * after it are not read.
+ */
+async function rowsFromTail(
+  bytes: Buffer,
+  textOf: TextOf,
+  tail: KeyTail,
+): Promise<IndexRow[] | null> {
+  const rows = lineRows(bytes, textOf, tail.locator);
+  try {
+    const first = await rows.next();
+    if (
+      first.done ||
+      first.value.locator !== tail.locator ||
+      storedText(first.value.text) !== tail.text
+    ) {
+      return null;
+    }
+    return [first.value, ...(await Array.fromAsync(rows))];
+  } catch {
+    return null;
+  }
 }
 
 /** The text as the index stores it: NUL is where `LIKE` stops reading, and U+FFFD is in no ASCII term. */
@@ -638,18 +639,25 @@ async function messageRows(
   textOf: TextOf,
   start: number,
 ): Promise<IndexRow[] | null> {
-  const rows: IndexRow[] = [];
-  let offset = 0;
   try {
-    for await (const line of bufferLines(bytes)) {
-      const text = textOf(line);
-      if (text !== null) rows.push({ text, locator: start + offset });
-      // Lines are the stretches between `\n`, and the line's decoded length may differ from its bytes.
-      const newline = bytes.indexOf(0x0a, offset);
-      offset = newline === -1 ? bytes.length : newline + 1;
-    }
+    return await Array.fromAsync(lineRows(bytes, textOf, start));
   } catch {
     return null;
   }
-  return rows;
+}
+
+/** The rows of `bytes`, one at a time, as `messageRows` builds them; throws when `textOf` does. */
+async function* lineRows(
+  bytes: Buffer,
+  textOf: TextOf,
+  start: number,
+): AsyncGenerator<IndexRow> {
+  let offset = 0;
+  for await (const line of bufferLines(bytes)) {
+    const text = textOf(line);
+    if (text !== null) yield { text, locator: start + offset };
+    // Lines are the stretches between `\n`, and the line's decoded length may differ from its bytes.
+    const newline = bytes.indexOf(0x0a, offset);
+    offset = newline === -1 ? bytes.length : newline + 1;
+  }
 }

@@ -300,6 +300,54 @@ test("a file whose appended line makes textOf throw is left unindexed", async ()
   expect(dumpRows(cacheFile)).toEqual([]);
 });
 
+test("a file whose last row's line makes textOf throw is indexed whole again", async () => {
+  const path = join(scratch, "session.jsonl");
+  const cacheFile = join(scratch, "index.sqlite");
+  let explode = false;
+  const lines: string[] = [];
+  const index = openMessageIndex(cacheFile, 1, (line) => {
+    lines.push(line);
+    if (explode && line === "line 3") throw new Error("bad record");
+    return lineText(line);
+  });
+  if (!index) throw new Error("index did not open");
+  writeFileSync(path, numbered(3));
+  await index.refresh([path]);
+
+  explode = true;
+  lines.length = 0;
+  appendFileSync(path, numbered(1, 4));
+  await index.refresh([path]);
+  // The extension stops at the throwing line, and the whole file is tried after it.
+  expect(lines.filter((line) => line !== "")).toEqual([
+    "line 3",
+    "line 1",
+    "line 2",
+    "line 3",
+  ]);
+  expect(dumpRows(cacheFile)).toEqual([]);
+});
+
+test("an appended line that starts with a byte order mark is indexed as a fresh index does", async () => {
+  const path = join(scratch, "session.jsonl");
+  const cacheFile = join(scratch, "index.sqlite");
+  const index = openMessageIndex(cacheFile, 1, lineText);
+  if (!index) throw new Error("index did not open");
+  writeFileSync(path, numbered(2));
+  await index.refresh([path]);
+
+  appendFileSync(path, "\uFEFFline 3\nline 4\n");
+  await index.refresh([path]);
+  const rows = dumpRows(cacheFile);
+  expect(rows.map((row) => row.text)).toEqual([
+    "line 1",
+    "line 2",
+    "\uFEFFline 3",
+    "line 4",
+  ]);
+  expect(rows).toEqual(await freshRows(path));
+});
+
 test("a file deleted after its stat leaves the other files refreshed", async () => {
   const doomed = join(scratch, "doomed.jsonl");
   const grown = join(scratch, "grown.jsonl");
