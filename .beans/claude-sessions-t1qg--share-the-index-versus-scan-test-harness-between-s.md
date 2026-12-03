@@ -1,12 +1,13 @@
 ---
 # claude-sessions-t1qg
 title: Share the index-versus-scan test harness between sources
-status: draft
+status: todo
 type: task
+priority: normal
 tags:
     - refactor
 created_at: 2026-12-02T23:04:12Z
-updated_at: 2026-12-02T23:04:12Z
+updated_at: 2026-12-03T18:07:41Z
 ---
 
 ## Review

@@ -1,11 +1,11 @@
 ---
 # claude-sessions-lzrl
 title: Print sessions in the same order on every run
-status: draft
+status: todo
 type: feature
 priority: normal
 created_at: 2026-12-01T21:34:45Z
-updated_at: 2026-12-01T21:56:28Z
+updated_at: 2026-12-03T17:23:58Z
 parent: claude-sessions-pbwe
 blocked_by:
     - claude-sessions-qgv7
