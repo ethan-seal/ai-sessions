@@ -1,5 +1,21 @@
 {
   "nodes": {
+    "functools": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795283655,
+        "narHash": "sha256-E1Zm7fvX/qc1LR01k6ZDvjhQMN0tYKcUNmBxP1fguPk=",
+        "ref": "refs/heads/main",
+        "rev": "eaa56c7129a1d587fe631038b786152785547582",
+        "revCount": 10,
+        "type": "git",
+        "url": "ssh://git@github.com/ethan-seal/functools"
+      },
+      "original": {
+        "type": "git",
+        "url": "ssh://git@github.com/ethan-seal/functools"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1773821835,
@@ -18,6 +34,7 @@
     },
     "root": {
       "inputs": {
+        "functools": "functools",
         "nixpkgs": "nixpkgs"
       }
     }

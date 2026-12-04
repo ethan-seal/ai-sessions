@@ -3,9 +3,14 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # Private repo: bun can't fetch git+ssh deps inside the build sandbox, so Nix fetches it at eval time.
+    functools = {
+      url = "git+ssh://git@github.com/ethan-seal/functools";
+      flake = false;
+    };
   };
 
-  outputs = { self, nixpkgs }:
+  outputs = { self, nixpkgs, functools }:
     let
       supportedSystems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
       forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
@@ -27,8 +32,14 @@
             installPhase = ''
               runHook preInstall
 
-              mkdir -p $out/lib/ai-sessions
+              grep -qF '${functools.rev}' bun.lock || {
+                echo "functools rev in flake.lock (${functools.rev}) differs from bun.lock; run: nix flake update functools" >&2
+                exit 1
+              }
+
+              mkdir -p $out/lib/ai-sessions/node_modules
               cp -r src package.json $out/lib/ai-sessions/
+              cp -r ${functools} $out/lib/ai-sessions/node_modules/functools
               printf '%s\n' '{"gitSha":"${gitSha}"}' > $out/lib/ai-sessions/build-info.json
 
               mkdir -p $out/bin
